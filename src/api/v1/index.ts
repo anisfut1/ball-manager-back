@@ -27,6 +27,7 @@ import { trainingsRouter } from "../../modules/trainings/routes.js";
 import { publicTrainingsRouter } from "../../modules/trainings/public-routes.js";
 import { deviceAuthRouter } from "../../modules/device-auth/routes.js";
 import { accountLinksAdminRouter, publicAccountRouter } from "../../modules/user-accounts/routes.js";
+import { coachTasksAdminRouter, publicCoachTasksRouter } from "../../modules/coach-tasks/routes.js";
 import { createServiceSupabaseClient } from "../../db/client.js";
 import type { MeDto } from "../../contracts/me.js";
 
@@ -103,6 +104,7 @@ v1Router.route("/public/clubs/:clubSlug/auth", deviceAuthRouter);
 // Comptes de l'espace licencié (docs/ACCOUNTS.md).
 v1Router.route("/public/clubs/:clubSlug/account", publicAccountRouter);
 v1Router.route("/public/clubs/:clubSlug/home", publicHomeRouter);
+v1Router.route("/public/clubs/:clubSlug/coach-tasks", publicCoachTasksRouter);
 v1Router.route("/public/clubs/:clubSlug/players", publicPlayersRouter);
 v1Router.route("/public/clubs/:clubSlug", publicTablesRouter);
 v1Router.route("/public/clubs/:clubSlug", publicMatchesRouter);
@@ -116,6 +118,7 @@ v1Router.route("/clubs/:clubId/standings", standingsRouter);
 v1Router.route("/clubs/:clubId/derogation-requests", derogationRequestsRouter);
 v1Router.route("/clubs/:clubId/members", membersRouter);
 v1Router.route("/clubs/:clubId/account-links", accountLinksAdminRouter);
+v1Router.route("/clubs/:clubId/coach-tasks", coachTasksAdminRouter);
 v1Router.route("/clubs/:clubId/venues", clubVenuesRouter);
 v1Router.route("/clubs/:clubId/team-life", trainingsRouter);
 v1Router.route("/jobs", jobStatusRouter);

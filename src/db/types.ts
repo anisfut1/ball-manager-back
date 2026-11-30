@@ -832,6 +832,73 @@ export interface Database {
         }
       >;
 
+      coach_tasks: Table<
+        {
+          id: string;
+          club_id: string;
+          title: string;
+          notes: string | null;
+          assignee_licencie_id: string | null;
+          recurrence: "once" | "weekly" | "biweekly" | "monthly";
+          start_week: string;
+          created_by: string | null;
+          created_at: string;
+          updated_at: string;
+        },
+        {
+          id?: string;
+          club_id: string;
+          title: string;
+          notes?: string | null;
+          assignee_licencie_id?: string | null;
+          recurrence: "once" | "weekly" | "biweekly" | "monthly";
+          start_week: string;
+          created_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        }
+      >;
+
+      coach_task_completions: Table<
+        {
+          id: string;
+          club_id: string;
+          task_id: string;
+          licencie_id: string;
+          week_start: string;
+          done_at: string;
+        },
+        {
+          id?: string;
+          club_id: string;
+          task_id: string;
+          licencie_id: string;
+          week_start: string;
+          done_at?: string;
+        }
+      >;
+
+      coach_task_events: Table<
+        {
+          id: string;
+          club_id: string;
+          task_id: string;
+          licencie_id: string;
+          week_start: string;
+          action: "checked" | "unchecked";
+          at: string;
+        },
+        {
+          id?: string;
+          club_id: string;
+          task_id: string;
+          licencie_id: string;
+          week_start: string;
+          action: "checked" | "unchecked";
+          at?: string;
+        }
+      >;
+
       account_push_tokens: Table<
         {
           id: string;
