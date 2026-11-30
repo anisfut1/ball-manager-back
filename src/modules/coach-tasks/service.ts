@@ -2,7 +2,7 @@ import type { DbClient } from "../../db/client.js";
 import type { Database } from "../../db/types.js";
 import { badRequest, forbidden, notFound } from "../../api-error.js";
 import { localDateKey, parseLocalDate } from "../../util/timezone.js";
-import type { CoachTaskDto, CoachTaskListDto, CoachTaskRecurrence, MyCoachChecklistDto } from "../../contracts/coach-tasks.js";
+import type { CoachTaskDto, CoachTaskHistoryDto, CoachTaskListDto, CoachTaskRecurrence, MyCoachChecklistDto } from "../../contracts/coach-tasks.js";
 
 /**
  * Checklist hebdomadaire des coachs (docs/COACH_TASKS.md). Semaine = lundi →
@@ -200,7 +200,12 @@ export async function checklistFor(db: DbClient, clubId: string, licencieId: str
   return { week, isCoach: coach || items.length > 0, items };
 }
 
-/** Coche / décoche une tâche pour la semaine `week` (seulement si elle concerne ce licencié cette semaine-là). */
+/**
+ * Coche / décoche une tâche pour la semaine `week` (seulement si elle concerne
+ * ce licencié cette semaine-là). Chaque changement d'état est journalisé
+ * (`coach_task_events`) pour l'historique des admins ; un clic sans effet
+ * (déjà coché / déjà décoché) ne l'est pas.
+ */
 export async function setDone(db: DbClient, clubId: string, licencieId: string, taskId: string, week: string, done: boolean, now: Date = new Date()): Promise<void> {
   const checklist = await checklistFor(db, clubId, licencieId, week);
   const item = checklist.items.find((i) => i.taskId === taskId);
@@ -208,8 +213,49 @@ export async function setDone(db: DbClient, clubId: string, licencieId: string, 
   if (done) {
     if (item.done) return;
     const { error } = await db.from("coach_task_completions").insert({ club_id: clubId, task_id: taskId, licencie_id: licencieId, week_start: week, done_at: now.toISOString() });
-    if (error && error.code !== "23505") throw new Error(`Enregistrement échoué : ${error.message}`);
-    return;
+    if (error && error.code === "23505") return; // double clic concurrent : déjà journalisé par l'autre requête
+    if (error) throw new Error(`Enregistrement échoué : ${error.message}`);
+  } else {
+    const { data } = await db.from("coach_task_completions").delete().eq("club_id", clubId).eq("task_id", taskId).eq("licencie_id", licencieId).eq("week_start", week).select("id");
+    if (!data || data.length === 0) return;
   }
-  await db.from("coach_task_completions").delete().eq("club_id", clubId).eq("task_id", taskId).eq("licencie_id", licencieId).eq("week_start", week);
+  await logEvent(db, { club_id: clubId, task_id: taskId, licencie_id: licencieId, week_start: week, action: done ? "checked" : "unchecked", at: now.toISOString() });
+}
+
+async function logEvent(db: DbClient, row: { club_id: string; task_id: string; licencie_id: string; week_start: string; action: "checked" | "unchecked"; at: string }): Promise<void> {
+  const { error } = await db.from("coach_task_events").insert(row);
+  if (error) throw new Error(`Journal de la checklist échoué : ${error.message}`);
+}
+
+const HISTORY_LIMIT = 300;
+
+/** Historique des coches / décoches du club, le plus récent d'abord (filtrable par tâche et par coach). */
+export async function historyFor(db: DbClient, clubId: string, filters: { taskId?: string; licencieId?: string } = {}): Promise<CoachTaskHistoryDto> {
+  let query = db.from("coach_task_events").select("id, task_id, licencie_id, week_start, action, at").eq("club_id", clubId);
+  if (filters.taskId) query = query.eq("task_id", filters.taskId);
+  if (filters.licencieId) query = query.eq("licencie_id", filters.licencieId);
+  const { data, error } = await query.order("at", { ascending: false }).limit(HISTORY_LIMIT);
+  if (error) throw new Error(`Lecture de l'historique échouée : ${error.message}`);
+  const rows = (data ?? []) as { id: string; task_id: string; licencie_id: string; week_start: string; action: "checked" | "unchecked"; at: string }[];
+  const taskIds = [...new Set(rows.map((r) => r.task_id))];
+  const licencieIds = [...new Set(rows.map((r) => r.licencie_id))];
+  const [{ data: tasks }, { data: people }] = await Promise.all([
+    taskIds.length ? db.from("coach_tasks").select("id, title").eq("club_id", clubId).in("id", taskIds) : Promise.resolve({ data: [] }),
+    licencieIds.length ? db.from("licencies").select("id, first_name, last_name").eq("club_id", clubId).in("id", licencieIds) : Promise.resolve({ data: [] }),
+  ]);
+  const titles = new Map(((tasks ?? []) as { id: string; title: string }[]).map((t) => [t.id, t.title]));
+  const names = new Map(((people ?? []) as { id: string; first_name: string; last_name: string }[]).map((p) => [p.id, p]));
+  return {
+    events: rows.map((r) => ({
+      id: r.id,
+      taskId: r.task_id,
+      taskTitle: titles.get(r.task_id) ?? "Tâche supprimée",
+      licencieId: r.licencie_id,
+      firstName: names.get(r.licencie_id)?.first_name ?? "",
+      lastName: names.get(r.licencie_id)?.last_name ?? "",
+      week: r.week_start,
+      action: r.action,
+      at: r.at,
+    })),
+  };
 }

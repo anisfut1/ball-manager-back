@@ -1,7 +1,7 @@
 # Inventaire des routes de l'API
 
 > Fichier **généré** par `npm run docs:routes` (ops/docs/generate-routes-doc.ts) — ne pas modifier à la main.
-> 218 routes montées dans le code, 210 décrites dans le contrat OpenAPI (`/openapi.json`, `/docs`).
+> 219 routes montées dans le code, 211 décrites dans le contrat OpenAPI (`/openapi.json`, `/docs`).
 
 Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits vérifiés par club ; **Public** = sans compte ; **Public (lien perso si action)** = lecture libre, écriture avec le jeton du lien personnel ; **Secret cron** = `CRON_SECRET`.
 
@@ -36,6 +36,7 @@ Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits v
 | POST | `/v1/clubs/:clubId/coach-tasks` | Compte connecté | Tâche créée |
 | DELETE | `/v1/clubs/:clubId/coach-tasks/:taskId` | Compte connecté | Tâche supprimée |
 | PATCH | `/v1/clubs/:clubId/coach-tasks/:taskId` | Compte connecté | Tâche modifiée |
+| GET | `/v1/clubs/:clubId/coach-tasks/history` | Compte connecté | Historique des coches / décoches (300 derniers) |
 
 ## Club — derogation-requests
 

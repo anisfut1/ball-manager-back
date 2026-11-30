@@ -23,11 +23,18 @@ coche ce qui est fait.
 - Un coach peut cocher / décocher la semaine en cours ou une semaine passée,
   jamais une semaine à venir.
 
+## Historique
+
+Chaque changement d'état (coché, décoché) est journalisé avec l'instant exact
+dans `coach_task_events` : « coche, décoche, recoche » donne trois lignes. Un
+clic sans effet (déjà coché / déjà décoché) n'en ajoute pas. Les admins le
+consultent par tâche ou par coach (300 derniers événements).
+
 ## Données
 
 `coach_tasks` (la tâche) et `coach_task_completions` (une ligne par coach et
 par semaine cochée, unique `(task_id, licencie_id, week_start)`). RLS activée
-sans politique : lecture / écriture par l'API (clé de service) uniquement,
+sans politique, comme `coach_task_events` (journal) : lecture / écriture par l'API (clé de service) uniquement,
 toujours filtrée par `club_id`.
 
 ## Routes
@@ -35,6 +42,7 @@ toujours filtrée par `club_id`.
 | Route | Qui |
 |---|---|
 | `GET /v1/clubs/{clubId}/coach-tasks?week=` | admin : tâches + état par coach |
+| `GET /v1/clubs/{clubId}/coach-tasks/history?taskId=&licencieId=` | admin : journal des coches / décoches |
 | `POST /v1/clubs/{clubId}/coach-tasks` | admin : créer |
 | `PATCH /v1/clubs/{clubId}/coach-tasks/{taskId}` | admin : modifier |
 | `DELETE /v1/clubs/{clubId}/coach-tasks/{taskId}` | admin : supprimer (et ses coches) |

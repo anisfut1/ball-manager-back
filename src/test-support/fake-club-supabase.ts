@@ -319,6 +319,7 @@ export interface FakeClubSupabaseState {
   accountPushTokens: FakeRow[];
   coachTasks: FakeRow[];
   coachTaskCompletions: FakeRow[];
+  coachTaskEvents: FakeRow[];
   /** `auth.admin` simulé : utilisateurs Auth (id → email) et suppressions reçues. */
   authUsers: { id: string; email: string }[];
   deletedAuthUsers: string[];
@@ -387,6 +388,7 @@ export function makeFakeClubSupabaseState(overrides: Partial<FakeClubSupabaseSta
     accountPushTokens: [],
     coachTasks: [],
     coachTaskCompletions: [],
+    coachTaskEvents: [],
     authUsers: [],
     deletedAuthUsers: [],
     notificationOutbox: [],
@@ -1215,6 +1217,8 @@ export function buildFakeClubSupabase(state: FakeClubSupabaseState): any {
           return mutableTable(() => state.accountInvites, (rows) => (state.accountInvites = rows), { defaults: () => ({ accepted_at: null, accepted_by: null }) });
         case "coach_tasks":
           return mutableTable(() => state.coachTasks, (rows) => (state.coachTasks = rows), { defaults: () => ({ notes: null, created_at: new Date().toISOString(), updated_at: new Date().toISOString() }) });
+        case "coach_task_events":
+          return mutableTable(() => state.coachTaskEvents, (rows) => (state.coachTaskEvents = rows));
         case "coach_task_completions":
           return mutableTable(() => state.coachTaskCompletions, (rows) => (state.coachTaskCompletions = rows), { unique: (row, rows) => rows.some((r) => r.task_id === row.task_id && r.licencie_id === row.licencie_id && r.week_start === row.week_start) });
         case "account_push_tokens":

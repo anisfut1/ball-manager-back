@@ -186,3 +186,40 @@ describe("checklist du coach", () => {
     expect((await json<MyCoachChecklistDto>(res)).items).toEqual([]);
   });
 });
+
+describe("historique des coches (admin)", () => {
+  it("journalise chaque coche et décoche, le plus récent d'abord, sans doublon pour un clic sans effet", async () => {
+    const id = await create({ title: "Pour tous", licencieId: null, recurrence: "weekly" });
+    // Une minute entre chaque clic : l'ordre du journal ne dépend pas de la vitesse du test.
+    let clock = Date.now();
+    const tick = () => vi.setSystemTime((clock += 60_000));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const put = () => (tick(), mine(`/${id}/done`, { method: "PUT", as: "coach1", body: {} }));
+    const del = () => (tick(), mine(`/${id}/done?week=${WEEK}`, { method: "DELETE", as: "coach1" }));
+    await put();
+    await put(); // déjà coché : pas de nouvel événement
+    await del();
+    await put();
+    await del();
+    await del(); // déjà décoché
+    await mine(`/${id}/done`, { method: "PUT", as: "coach2", body: {} });
+    vi.useRealTimers();
+
+    const all = await json<{ events: { action: string; firstName: string; taskTitle: string; week: string; at: string }[] }>(await admin("/history"));
+    expect(all.events).toHaveLength(5);
+    expect(all.events.every((e) => e.taskTitle === "Pour tous" && e.week === WEEK && !Number.isNaN(Date.parse(e.at)))).toBe(true);
+
+    const paul = await json<{ events: { action: string }[] }>(await admin(`/history?licencieId=${COACH1}`));
+    // Ordre chronologique : coche, décoche, recoche, décoche.
+    expect(paul.events.map((e) => e.action).reverse()).toEqual(["checked", "unchecked", "checked", "unchecked"]);
+  });
+
+  it("réservé aux admins, et cloisonné par club", async () => {
+    expect((await call(`/v1/clubs/${CLUB_A.id}/coach-tasks/history`, { as: "coach1" })).status).toBe(404);
+    const id = await create({ title: "Pour tous", licencieId: null, recurrence: "weekly" });
+    await mine(`/${id}/done`, { method: "PUT", as: "coach1", body: {} });
+    const other = await json<{ events: unknown[] }>(await call(`/v1/clubs/${CLUB_B.id}/coach-tasks/history`, { as: "adminb" }));
+    expect(other.events).toEqual([]);
+  });
+});
+

@@ -878,6 +878,27 @@ export interface Database {
         }
       >;
 
+      coach_task_events: Table<
+        {
+          id: string;
+          club_id: string;
+          task_id: string;
+          licencie_id: string;
+          week_start: string;
+          action: "checked" | "unchecked";
+          at: string;
+        },
+        {
+          id?: string;
+          club_id: string;
+          task_id: string;
+          licencie_id: string;
+          week_start: string;
+          action: "checked" | "unchecked";
+          at?: string;
+        }
+      >;
+
       account_push_tokens: Table<
         {
           id: string;

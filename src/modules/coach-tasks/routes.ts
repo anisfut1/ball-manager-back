@@ -8,7 +8,7 @@ import { resolvePublicClub, type PublicClub } from "../public/club-resolver.js";
 import { licencieFromRequest } from "../public/credential.js";
 import { parse } from "../trainings/routes.js";
 import { CoachTaskWeekDtoSchema, CreateCoachTaskDtoSchema, UpdateCoachTaskDtoSchema } from "../../contracts/coach-tasks.js";
-import { checklistFor, createTask, currentWeek, deleteTask, listForAdmin, mondayOf, setDone, updateTask } from "./service.js";
+import { checklistFor, createTask, currentWeek, deleteTask, historyFor, listForAdmin, mondayOf, setDone, updateTask } from "./service.js";
 
 /** Checklist hebdomadaire des coachs — voir docs/COACH_TASKS.md. */
 
@@ -25,6 +25,12 @@ coachTasksAdminRouter.use("*", requireAuth, requireClubMembership, requireAnyClu
 coachTasksAdminRouter.get("/", async (c) => {
   const { club } = c.get("club");
   return c.json(await listForAdmin(createServiceSupabaseClient(), club.id, weekOf(c.req.query("week"), club.timezone)), 200, NO_STORE);
+});
+
+/** GET …/coach-tasks/history?taskId=&licencieId= — chaque coche / décoche, avec le jour et l'heure. */
+coachTasksAdminRouter.get("/history", async (c) => {
+  const history = await historyFor(createServiceSupabaseClient(), c.get("club").club.id, { taskId: c.req.query("taskId") || undefined, licencieId: c.req.query("licencieId") || undefined });
+  return c.json(history, 200, NO_STORE);
 });
 
 coachTasksAdminRouter.post("/", async (c) => {

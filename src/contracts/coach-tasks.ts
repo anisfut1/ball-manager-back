@@ -62,9 +62,28 @@ export const MyCoachChecklistDtoSchema = z
   })
   .openapi("MyCoachChecklistDto");
 
+export const CoachTaskEventDtoSchema = z
+  .object({
+    id: z.string().uuid(),
+    taskId: z.string().uuid(),
+    taskTitle: z.string(),
+    licencieId: z.string().uuid(),
+    firstName: z.string(),
+    lastName: z.string(),
+    /** Lundi de la semaine concernée. */
+    week: z.string(),
+    action: z.enum(["checked", "unchecked"]),
+    /** Instant exact du clic (ISO). */
+    at: z.string(),
+  })
+  .openapi("CoachTaskEventDto");
+
+export const CoachTaskHistoryDtoSchema = z.object({ events: z.array(CoachTaskEventDtoSchema) }).openapi("CoachTaskHistoryDto");
+
 export const CoachTaskWeekDtoSchema = z.object({ week: WeekStart.optional() }).strict().openapi("CoachTaskWeekDto");
 
 export type CoachTaskRecurrence = z.infer<typeof CoachTaskRecurrenceSchema>;
 export type CoachTaskDto = z.infer<typeof CoachTaskDtoSchema>;
 export type CoachTaskListDto = z.infer<typeof CoachTaskListDtoSchema>;
 export type MyCoachChecklistDto = z.infer<typeof MyCoachChecklistDtoSchema>;
+export type CoachTaskHistoryDto = z.infer<typeof CoachTaskHistoryDtoSchema>;

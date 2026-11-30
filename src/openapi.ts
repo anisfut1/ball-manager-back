@@ -143,7 +143,7 @@ import {
   UpdateTrainingOccurrenceDtoSchema,
   UpdateTrainingSeriesDtoSchema,
 } from "./contracts/trainings.js";
-import { CoachTaskListDtoSchema, CoachTaskWeekDtoSchema, CreateCoachTaskDtoSchema, MyCoachChecklistDtoSchema, UpdateCoachTaskDtoSchema } from "./contracts/coach-tasks.js";
+import { CoachTaskHistoryDtoSchema, CoachTaskListDtoSchema, CoachTaskWeekDtoSchema, CreateCoachTaskDtoSchema, MyCoachChecklistDtoSchema, UpdateCoachTaskDtoSchema } from "./contracts/coach-tasks.js";
 import {
   AvailabilityResponseResultDtoSchema,
   ConvocationPreviewDtoSchema,
@@ -1450,6 +1450,7 @@ registry.registerPath({ method: "post", path: "/v1/public/clubs/{clubSlug}/team-
   const admin = "/v1/clubs/{clubId}/coach-tasks";
   const taskParams = clubIdParam.extend({ taskId: z.string().uuid() });
   registry.registerPath({ method: "get", path: admin, security: bearerAuth, request: { params: clubIdParam, query: weekQuery }, responses: { 200: jsonResponse("Tâches coachs et état de la semaine", CoachTaskListDtoSchema), ...errorResponses, ...validationResponses } });
+  registry.registerPath({ method: "get", path: `${admin}/history`, security: bearerAuth, request: { params: clubIdParam, query: z.object({ taskId: z.string().uuid().optional(), licencieId: z.string().uuid().optional() }) }, responses: { 200: jsonResponse("Historique des coches / décoches (300 derniers)", CoachTaskHistoryDtoSchema), ...errorResponses, ...validationResponses } });
   registry.registerPath({ method: "post", path: admin, security: bearerAuth, request: { params: clubIdParam, ...body(CreateCoachTaskDtoSchema) }, responses: { 201: jsonResponse("Tâche créée", z.object({ id: z.string().uuid() })), ...errorResponses, ...validationResponses } });
   registry.registerPath({ method: "patch", path: `${admin}/{taskId}`, security: bearerAuth, request: { params: taskParams, ...body(UpdateCoachTaskDtoSchema) }, responses: { 204: { description: "Tâche modifiée" }, ...errorResponses, ...validationResponses } });
   registry.registerPath({ method: "delete", path: `${admin}/{taskId}`, security: bearerAuth, request: { params: taskParams }, responses: { 204: { description: "Tâche supprimée" }, ...errorResponses } });
