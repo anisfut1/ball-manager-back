@@ -1,7 +1,7 @@
 # Inventaire des routes de l'API
 
 > Fichier **généré** par `npm run docs:routes` (ops/docs/generate-routes-doc.ts) — ne pas modifier à la main.
-> 211 routes montées dans le code, 203 décrites dans le contrat OpenAPI (`/openapi.json`, `/docs`).
+> 218 routes montées dans le code, 210 décrites dans le contrat OpenAPI (`/openapi.json`, `/docs`).
 
 Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits vérifiés par club ; **Public** = sans compte ; **Public (lien perso si action)** = lecture libre, écriture avec le jeton du lien personnel ; **Secret cron** = `CRON_SECRET`.
 
@@ -27,6 +27,15 @@ Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits v
 |---|---|---|---|
 | GET | `/v1/clubs/:clubId` | Compte connecté | Détail du club |
 | PATCH | `/v1/clubs/:clubId` | Compte connecté | Club mis à jour (branding uniquement) |
+
+## Club — coach-tasks
+
+| Méthode | Route | Accès | Description |
+|---|---|---|---|
+| GET | `/v1/clubs/:clubId/coach-tasks` | Compte connecté | Tâches coachs et état de la semaine |
+| POST | `/v1/clubs/:clubId/coach-tasks` | Compte connecté | Tâche créée |
+| DELETE | `/v1/clubs/:clubId/coach-tasks/:taskId` | Compte connecté | Tâche supprimée |
+| PATCH | `/v1/clubs/:clubId/coach-tasks/:taskId` | Compte connecté | Tâche modifiée |
 
 ## Club — derogation-requests
 
@@ -294,6 +303,14 @@ Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits v
 | Méthode | Route | Accès | Description |
 |---|---|---|---|
 | GET | `/v1/public/clubs/:clubSlug` | Public (lien perso si action) | Infos club minimales (aucune donnée membre/rôle) |
+
+## Public — coach-tasks
+
+| Méthode | Route | Accès | Description |
+|---|---|---|---|
+| GET | `/v1/public/clubs/:clubSlug/coach-tasks` | Public (lien perso si action) | Ma checklist de la semaine |
+| DELETE | `/v1/public/clubs/:clubSlug/coach-tasks/:taskId/done` | Public (lien perso si action) | Tâche décochée ; checklist à jour |
+| PUT | `/v1/public/clubs/:clubSlug/coach-tasks/:taskId/done` | Public (lien perso si action) | Tâche cochée ; checklist à jour |
 
 ## Public — derogation-requests
 

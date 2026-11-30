@@ -143,6 +143,7 @@ import {
   UpdateTrainingOccurrenceDtoSchema,
   UpdateTrainingSeriesDtoSchema,
 } from "./contracts/trainings.js";
+import { CoachTaskListDtoSchema, CoachTaskWeekDtoSchema, CreateCoachTaskDtoSchema, MyCoachChecklistDtoSchema, UpdateCoachTaskDtoSchema } from "./contracts/coach-tasks.js";
 import {
   AvailabilityResponseResultDtoSchema,
   ConvocationPreviewDtoSchema,
@@ -1440,6 +1441,24 @@ registry.registerPath({ method: "post", path: "/v1/public/clubs/{clubSlug}/team-
   registry.registerPath({ method: "post", path: `${admin}/{linkId}/refuse`, security: bearerAuth, request: { params: linkParams }, responses: { 204: { description: "Rattachement refusé" }, ...errorResponses } });
   registry.registerPath({ method: "delete", path: `${admin}/{linkId}`, security: bearerAuth, request: { params: linkParams }, responses: { 204: { description: "Rattachement retiré (bloqué)" }, ...errorResponses } });
   registry.registerPath({ method: "post", path: `${admin}/{linkId}/remove-account`, security: bearerAuth, request: { params: linkParams }, responses: { 200: jsonResponse("Compte retiré du club (supprimé s'il ne suit plus personne ailleurs)", RemoveAccountFromClubResultDtoSchema), ...errorResponses } });
+}
+
+// ─── Checklist hebdomadaire des coachs (docs/COACH_TASKS.md) ────────────────
+{
+  const body = (schema: z.ZodTypeAny) => ({ body: { content: { "application/json": { schema } } } });
+  const weekQuery = z.object({ week: z.string().optional().openapi({ description: "Un jour de la semaine voulue (AAAA-MM-JJ) ; défaut : semaine en cours" }) });
+  const admin = "/v1/clubs/{clubId}/coach-tasks";
+  const taskParams = clubIdParam.extend({ taskId: z.string().uuid() });
+  registry.registerPath({ method: "get", path: admin, security: bearerAuth, request: { params: clubIdParam, query: weekQuery }, responses: { 200: jsonResponse("Tâches coachs et état de la semaine", CoachTaskListDtoSchema), ...errorResponses, ...validationResponses } });
+  registry.registerPath({ method: "post", path: admin, security: bearerAuth, request: { params: clubIdParam, ...body(CreateCoachTaskDtoSchema) }, responses: { 201: jsonResponse("Tâche créée", z.object({ id: z.string().uuid() })), ...errorResponses, ...validationResponses } });
+  registry.registerPath({ method: "patch", path: `${admin}/{taskId}`, security: bearerAuth, request: { params: taskParams, ...body(UpdateCoachTaskDtoSchema) }, responses: { 204: { description: "Tâche modifiée" }, ...errorResponses, ...validationResponses } });
+  registry.registerPath({ method: "delete", path: `${admin}/{taskId}`, security: bearerAuth, request: { params: taskParams }, responses: { 204: { description: "Tâche supprimée" }, ...errorResponses } });
+
+  const pub = "/v1/public/clubs/{clubSlug}/coach-tasks";
+  const pubTaskParams = clubSlugParam.extend({ taskId: z.string().uuid() });
+  registry.registerPath({ method: "get", path: pub, request: { params: clubSlugParam, query: weekQuery }, responses: { 200: jsonResponse("Ma checklist de la semaine", MyCoachChecklistDtoSchema), ...errorResponses, ...validationResponses } });
+  registry.registerPath({ method: "put", path: `${pub}/{taskId}/done`, request: { params: pubTaskParams, ...body(CoachTaskWeekDtoSchema) }, responses: { 200: jsonResponse("Tâche cochée ; checklist à jour", MyCoachChecklistDtoSchema), ...errorResponses, ...validationResponses } });
+  registry.registerPath({ method: "delete", path: `${pub}/{taskId}/done`, request: { params: pubTaskParams, query: weekQuery }, responses: { 200: jsonResponse("Tâche décochée ; checklist à jour", MyCoachChecklistDtoSchema), ...errorResponses, ...validationResponses } });
 }
 
 export function generateOpenApiDocument() {
