@@ -1,8 +1,12 @@
 # Checklist hebdomadaire des coachs
 
-Les admins du club (`club_admin`) affectent des tâches aux coachs ; chaque coach
+Les admins du club affectent des tâches aux coachs ; chaque coach
 retrouve « Ma checklist de la semaine » sur l'accueil de l'espace licencié et
 coche ce qui est fait.
+
+Qui gère les tâches : les `club_admin` (Administration > Tâches coachs) et les
+licenciés actifs cochés « Admin » dans Joueurs (`public_admin`), depuis
+l'espace licencié (`/public/{club}/taches-coachs`), avec les mêmes droits.
 
 ## Règles
 
@@ -46,6 +50,7 @@ toujours filtrée par `club_id`.
 | `POST /v1/clubs/{clubId}/coach-tasks` | admin : créer |
 | `PATCH /v1/clubs/{clubId}/coach-tasks/{taskId}` | admin : modifier |
 | `DELETE /v1/clubs/{clubId}/coach-tasks/{taskId}` | admin : supprimer (et ses coches) |
+| `GET/POST /v1/public/clubs/{clubSlug}/coach-tasks/admin`, `PATCH/DELETE …/admin/{taskId}`, `GET …/admin/history` | licencié Admin : mêmes actions que l'administration |
 | `GET /v1/public/clubs/{clubSlug}/coach-tasks?week=` | coach : sa checklist |
 | `PUT /v1/public/clubs/{clubSlug}/coach-tasks/{taskId}/done` | coach : cocher (`{ week? }`) |
 | `DELETE /v1/public/clubs/{clubSlug}/coach-tasks/{taskId}/done?week=` | coach : décocher |

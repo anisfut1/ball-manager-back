@@ -1457,6 +1457,14 @@ registry.registerPath({ method: "post", path: "/v1/public/clubs/{clubSlug}/team-
 
   const pub = "/v1/public/clubs/{clubSlug}/coach-tasks";
   const pubTaskParams = clubSlugParam.extend({ taskId: z.string().uuid() });
+  // Gestion par un licencié « Admin » (public_admin), mêmes réponses que l'administration.
+  const pubAdmin = `${pub}/admin`;
+  const forbiddenAdmin = { 403: jsonResponse("Réservé aux licenciés Admin (NOT_CLUB_ADMIN)", ErrorEnvelopeSchema) };
+  registry.registerPath({ method: "get", path: pubAdmin, request: { params: clubSlugParam, query: weekQuery }, responses: { 200: jsonResponse("Tâches coachs et état de la semaine", CoachTaskListDtoSchema), ...errorResponses, ...forbiddenAdmin, ...validationResponses } });
+  registry.registerPath({ method: "get", path: `${pubAdmin}/history`, request: { params: clubSlugParam, query: z.object({ taskId: z.string().uuid().optional(), licencieId: z.string().uuid().optional() }) }, responses: { 200: jsonResponse("Historique des coches / décoches (300 derniers)", CoachTaskHistoryDtoSchema), ...errorResponses, ...forbiddenAdmin } });
+  registry.registerPath({ method: "post", path: pubAdmin, request: { params: clubSlugParam, ...body(CreateCoachTaskDtoSchema) }, responses: { 201: jsonResponse("Tâche créée", z.object({ id: z.string().uuid() })), ...errorResponses, ...forbiddenAdmin, ...validationResponses } });
+  registry.registerPath({ method: "patch", path: `${pubAdmin}/{taskId}`, request: { params: pubTaskParams, ...body(UpdateCoachTaskDtoSchema) }, responses: { 204: { description: "Tâche modifiée" }, ...errorResponses, ...forbiddenAdmin, ...validationResponses } });
+  registry.registerPath({ method: "delete", path: `${pubAdmin}/{taskId}`, request: { params: pubTaskParams }, responses: { 204: { description: "Tâche supprimée" }, ...errorResponses, ...forbiddenAdmin } });
   registry.registerPath({ method: "get", path: pub, request: { params: clubSlugParam, query: weekQuery }, responses: { 200: jsonResponse("Ma checklist de la semaine", MyCoachChecklistDtoSchema), ...errorResponses, ...validationResponses } });
   registry.registerPath({ method: "put", path: `${pub}/{taskId}/done`, request: { params: pubTaskParams, ...body(CoachTaskWeekDtoSchema) }, responses: { 200: jsonResponse("Tâche cochée ; checklist à jour", MyCoachChecklistDtoSchema), ...errorResponses, ...validationResponses } });
   registry.registerPath({ method: "delete", path: `${pub}/{taskId}/done`, request: { params: pubTaskParams, query: weekQuery }, responses: { 200: jsonResponse("Tâche décochée ; checklist à jour", MyCoachChecklistDtoSchema), ...errorResponses, ...validationResponses } });

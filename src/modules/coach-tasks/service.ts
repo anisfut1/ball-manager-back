@@ -130,7 +130,7 @@ export async function createTask(
   db: DbClient,
   clubId: string,
   input: { title: string; notes?: string | null; licencieId: string | null; recurrence: CoachTaskRecurrence; startWeek?: string },
-  ctx: { userId: string; timezone: string; now?: Date },
+  ctx: { userId: string | null; timezone: string; now?: Date },
 ): Promise<string> {
   if (input.licencieId) await assertLicencieInClub(db, clubId, input.licencieId);
   const startWeek = input.startWeek ? mondayOf(input.startWeek) : currentWeek(ctx.timezone, ctx.now);
