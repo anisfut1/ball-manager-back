@@ -1,7 +1,7 @@
 # Inventaire des routes de l'API
 
 > Fichier **généré** par `npm run docs:routes` (ops/docs/generate-routes-doc.ts) — ne pas modifier à la main.
-> 219 routes montées dans le code, 211 décrites dans le contrat OpenAPI (`/openapi.json`, `/docs`).
+> 224 routes montées dans le code, 216 décrites dans le contrat OpenAPI (`/openapi.json`, `/docs`).
 
 Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits vérifiés par club ; **Public** = sans compte ; **Public (lien perso si action)** = lecture libre, écriture avec le jeton du lien personnel ; **Secret cron** = `CRON_SECRET`.
 
@@ -312,6 +312,11 @@ Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits v
 | GET | `/v1/public/clubs/:clubSlug/coach-tasks` | Public (lien perso si action) | Ma checklist de la semaine |
 | DELETE | `/v1/public/clubs/:clubSlug/coach-tasks/:taskId/done` | Public (lien perso si action) | Tâche décochée ; checklist à jour |
 | PUT | `/v1/public/clubs/:clubSlug/coach-tasks/:taskId/done` | Public (lien perso si action) | Tâche cochée ; checklist à jour |
+| GET | `/v1/public/clubs/:clubSlug/coach-tasks/admin` | Public (lien perso si action) | Tâches coachs et état de la semaine |
+| POST | `/v1/public/clubs/:clubSlug/coach-tasks/admin` | Public (lien perso si action) | Tâche créée |
+| DELETE | `/v1/public/clubs/:clubSlug/coach-tasks/admin/:taskId` | Public (lien perso si action) | Tâche supprimée |
+| PATCH | `/v1/public/clubs/:clubSlug/coach-tasks/admin/:taskId` | Public (lien perso si action) | Tâche modifiée |
+| GET | `/v1/public/clubs/:clubSlug/coach-tasks/admin/history` | Public (lien perso si action) | Historique des coches / décoches (300 derniers) |
 
 ## Public — derogation-requests
 

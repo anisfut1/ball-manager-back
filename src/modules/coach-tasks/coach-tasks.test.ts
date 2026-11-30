@@ -5,7 +5,7 @@ import type { CoachTaskListDto, MyCoachChecklistDto } from "../../contracts/coac
 
 /** Checklist hebdomadaire des coachs (docs/COACH_TASKS.md). Données fictives. */
 let state: FakeClubSupabaseState;
-const users: Record<string, string> = { admin: "admin@example.test", coach1: "c1@example.test", coach2: "c2@example.test", joueur: "j@example.test", adminb: "b@example.test" };
+const users: Record<string, string> = { adminlic: "al@example.test", admin: "admin@example.test", coach1: "c1@example.test", coach2: "c2@example.test", joueur: "j@example.test", adminb: "b@example.test" };
 
 vi.mock("../../auth/jwt.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../auth/jwt.js")>();
@@ -33,6 +33,7 @@ const CLUB_B = { ...CLUB_A, id: "bbbbbbbb-0000-0000-0000-000000000000", slug: "c
 const COACH1 = "44444444-4444-4444-8444-000000000001";
 const COACH2 = "44444444-4444-4444-8444-000000000002";
 const JOUEUR = "44444444-4444-4444-8444-000000000003";
+const ADMIN_LIC = "44444444-4444-4444-8444-000000000004";
 const COACH_B = "44444444-4444-4444-8444-000000000009";
 const M_ADMIN = "55555555-5555-4555-8555-00000000000a";
 const M_ADMIN_B = "55555555-5555-4555-8555-00000000000b";
@@ -63,7 +64,7 @@ beforeEach(() => {
   const link = (user: string, licencieId: string, clubId = CLUB_A.id) => ({ id: `${user}-${licencieId}`, club_id: clubId, user_id: user, licencie_id: licencieId, status: "active", source: "request", created_at: "2026-01-01T00:00:00Z" });
   state = makeFakeClubSupabaseState({
     clubs: [{ ...CLUB_A }, { ...CLUB_B }],
-    licencies: [lic(COACH1, "Paul", true), lic(COACH2, "Léa", true), lic(JOUEUR, "Tom", false), lic(COACH_B, "Zoé", true, CLUB_B.id)],
+    licencies: [lic(COACH1, "Paul", true), lic(COACH2, "Léa", true), lic(JOUEUR, "Tom", false), { ...lic(ADMIN_LIC, "Inès", false), public_admin: true } as FakeLicencieRow, lic(COACH_B, "Zoé", true, CLUB_B.id)],
     memberships: [
       { id: M_ADMIN, club_id: CLUB_A.id, user_id: "admin", status: "active" },
       { id: M_ADMIN_B, club_id: CLUB_B.id, user_id: "adminb", status: "active" },
@@ -72,7 +73,7 @@ beforeEach(() => {
       { membership_id: M_ADMIN, role: "club_admin", scope_team_id: null },
       { membership_id: M_ADMIN_B, role: "club_admin", scope_team_id: null },
     ],
-    accountLinks: [link("coach1", COACH1), link("coach2", COACH2), link("joueur", JOUEUR)],
+    accountLinks: [link("coach1", COACH1), link("coach2", COACH2), link("joueur", JOUEUR), link("adminlic", ADMIN_LIC)],
     authUsers: Object.entries(users).map(([id, email]) => ({ id, email })),
   } as Partial<FakeClubSupabaseState>);
 });
@@ -223,3 +224,28 @@ describe("historique des coches (admin)", () => {
   });
 });
 
+
+describe("gestion depuis l'espace licencié (licencié Admin)", () => {
+  const pubAdmin = (path = "", init: Parameters<typeof call>[1] = {}) => call(`/v1/public/clubs/club-a/coach-tasks/admin${path}`, init);
+
+  it("un licencié Admin crée, voit, modifie, supprime et consulte l'historique", async () => {
+    const res = await pubAdmin("", { method: "POST", as: "adminlic", body: { title: "Feuille de match", licencieId: null, recurrence: "weekly" } });
+    expect(res.status).toBe(201);
+    const { id } = await json<{ id: string }>(res);
+    expect(state.coachTasks[0]).toEqual(expect.objectContaining({ club_id: CLUB_A.id, created_by: null }));
+    const list = await json<CoachTaskListDto>(await pubAdmin("", { as: "adminlic" }));
+    expect(list.tasks.map((t) => t.title)).toEqual(["Feuille de match"]);
+    await mine(`/${id}/done`, { method: "PUT", as: "coach1", body: {} });
+    const history = await json<{ events: { action: string }[] }>(await pubAdmin("/history", { as: "adminlic" }));
+    expect(history.events.map((e) => e.action)).toEqual(["checked"]);
+    expect((await pubAdmin(`/${id}`, { method: "PATCH", as: "adminlic", body: { title: "Feuille de match U13" } })).status).toBe(204);
+    expect((await pubAdmin(`/${id}`, { method: "DELETE", as: "adminlic" })).status).toBe(204);
+    expect(state.coachTasks).toHaveLength(0);
+  });
+
+  it("refusé aux coachs et aux joueurs", async () => {
+    expect((await pubAdmin("", { as: "coach1" })).status).toBe(403);
+    expect((await pubAdmin("", { method: "POST", as: "joueur", body: { title: "X", licencieId: null, recurrence: "once" } })).status).toBe(403);
+    expect(state.coachTasks).toHaveLength(0);
+  });
+});

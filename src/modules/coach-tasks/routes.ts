@@ -1,7 +1,7 @@
 import { Hono, type Context } from "hono";
 import type { DbClient } from "../../db/client.js";
 import type { AppEnv } from "../../auth/context.js";
-import { badRequest } from "../../api-error.js";
+import { badRequest, forbidden } from "../../api-error.js";
 import { requireAnyClubRole, requireAuth, requireClubMembership } from "../../auth/middleware.js";
 import { createServiceSupabaseClient } from "../../db/client.js";
 import { resolvePublicClub, type PublicClub } from "../public/club-resolver.js";
@@ -69,6 +69,51 @@ function checkableWeek(c: Context<PublicEnv>, raw: string | undefined): string {
   if (week > now) throw badRequest("Impossible de cocher une semaine à venir.", "FUTURE_WEEK");
   return week;
 }
+
+/**
+ * Gestion depuis l'espace licencié : réservée aux licenciés actifs cochés
+ * « Admin » dans Joueurs (`public_admin`), mêmes droits que la page
+ * Administration > Tâches coachs.
+ */
+async function requirePublicAdmin(c: Context<PublicEnv>): Promise<{ db: DbClient; clubId: string; timezone: string }> {
+  const db = c.get("supabase");
+  const club = c.get("publicClub");
+  const me = await licencieFromRequest(c.req, db, club.id);
+  const { data } = await db.from("licencies").select("public_admin, active").eq("id", me.id).eq("club_id", club.id).maybeSingle();
+  const row = data as { public_admin: boolean | null; active: boolean | null } | null;
+  if (row?.public_admin !== true || row.active === false) throw forbidden("Réservé aux admins du club.", "NOT_CLUB_ADMIN");
+  return { db, clubId: club.id, timezone: club.timezone };
+}
+
+publicCoachTasksRouter.get("/admin", async (c) => {
+  const { db, clubId, timezone } = await requirePublicAdmin(c);
+  return c.json(await listForAdmin(db, clubId, weekOf(c.req.query("week"), timezone)), 200, NO_STORE);
+});
+
+publicCoachTasksRouter.get("/admin/history", async (c) => {
+  const { db, clubId } = await requirePublicAdmin(c);
+  return c.json(await historyFor(db, clubId, { taskId: c.req.query("taskId") || undefined, licencieId: c.req.query("licencieId") || undefined }), 200, NO_STORE);
+});
+
+publicCoachTasksRouter.post("/admin", async (c) => {
+  const { db, clubId, timezone } = await requirePublicAdmin(c);
+  const body = await parse(CreateCoachTaskDtoSchema, c);
+  const id = await createTask(db, clubId, body, { userId: null, timezone });
+  return c.json({ id }, 201, NO_STORE);
+});
+
+publicCoachTasksRouter.patch("/admin/:taskId", async (c) => {
+  const { db, clubId } = await requirePublicAdmin(c);
+  const body = await parse(UpdateCoachTaskDtoSchema, c);
+  await updateTask(db, clubId, c.req.param("taskId"), body);
+  return c.body(null, 204);
+});
+
+publicCoachTasksRouter.delete("/admin/:taskId", async (c) => {
+  const { db, clubId } = await requirePublicAdmin(c);
+  await deleteTask(db, clubId, c.req.param("taskId"));
+  return c.body(null, 204);
+});
 
 publicCoachTasksRouter.get("/", async (c) => {
   const db = c.get("supabase");
