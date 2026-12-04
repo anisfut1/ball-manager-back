@@ -22,7 +22,21 @@ export type NotificationKind =
   | "MATCH_CANCELLED"
   | "TRAINING_CHANGED"
   | "TRAINING_CANCELLED"
-  | "DEROGATION_UPDATED";
+  | "DEROGATION_UPDATED"
+  | "DEROGATION_REQUEST"
+  | "DEROGATION_MESSAGE"
+  | "TABLE_ASSIGNED"
+  | "TABLE_REMOVED"
+  | "TABLE_WITHDRAWN"
+  | "TABLE_REMINDER"
+  | "TABLE_INCOMPLETE"
+  | "LAUNDRY_ASSIGNED"
+  | "COACH_TASK_NEW"
+  | "CONVOCATION_DECLINED"
+  | "ACCESS_REQUEST"
+  | "MATCH_REMINDER"
+  | "TRAINING_REMINDER"
+  | "TRAINING_RESPONSE_REMINDER";
 
 export const OUTBOX_MAX_ATTEMPTS = 5;
 /** Une notification qui n'a pas pu partir en 24 h n'a plus d'intérêt (convocation déjà vue sur le site…). */

@@ -13,6 +13,7 @@ import { canManageTeam, coachesTeam, type TrainingCtx } from "../trainings/servi
 import { audienceFor, renderConvocationMessage, type ConvocationAudience } from "./render.js";
 import { laundryDutiesFor, laundryOf } from "./laundry.js";
 import { notify } from "../push/service.js";
+import { notifyConvocationDeclined } from "../push/hooks.js";
 import { paths } from "../../links/links.js";
 
 /**
@@ -587,6 +588,7 @@ export async function respondConvocation(ctx: TrainingCtx, matchId: string, lice
     .update({ response, responded_at: now, responded_by_user_id: ctx.actor.userId, responded_by_licencie_id: ctx.actor.licencieId, updated_at: now })
     .eq("convocation_id", convocation.id)
     .eq("licencie_id", licencieId);
+  if (response === "DECLINED") await notifyConvocationDeclined(ctx.db, { clubId: ctx.clubId, matchId: match.id, teamId: match.team_id, licencieId, actorLicencieId: ctx.actor.licencieId, respondedAt: now });
   return { matchId: match.id, licencieId, response, respondedAt: now };
 }
 

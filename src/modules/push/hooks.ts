@@ -60,3 +60,196 @@ export async function notifyTrainingChange(
     path: (slug) => paths.training(slug, { id: input.occurrence.id, teamId: input.occurrence.team_id }, "family"),
   });
 }
+
+// ─── Déclencheurs sur action (2026-12-04) ───────────────────────────────────
+// Même règle que plus haut : textes courts et SANS nom (écran verrouillé).
+// Celui qui fait l'action n'est jamais notifié de sa propre action.
+
+type StaffFlag = "public_admin" | "public_coordinator";
+
+/** Licenciés actifs du club portant au moins un de ces rôles de l'espace licencié. */
+export async function staffLicencieIds(db: DbClient, clubId: string, flags: readonly StaffFlag[]): Promise<string[]> {
+  const { data } = await db.from("licencies").select("id, public_admin, public_coordinator").eq("club_id", clubId).eq("active", true);
+  return ((data ?? []) as ({ id: string } & Record<StaffFlag, boolean | null>)[]).filter((l) => flags.some((f) => l[f] === true)).map((l) => l.id);
+}
+
+/** Coachs (licenciés) de cette équipe. */
+export async function teamCoachIds(db: DbClient, clubId: string, teamId: string): Promise<string[]> {
+  const { data } = await db.from("licencies").select("id, public_coach, coached_team_ids").eq("club_id", clubId).eq("active", true);
+  return ((data ?? []) as { id: string; public_coach: boolean | null; coached_team_ids: string[] | null }[]).filter((l) => l.public_coach === true && (l.coached_team_ids ?? []).includes(teamId)).map((l) => l.id);
+}
+
+const isFuture = (iso: string | null, now: Date) => Boolean(iso) && new Date(iso as string).getTime() > now.getTime();
+
+/** Table de marque : quelqu'un d'autre te désigne (et l'ancien titulaire, s'il est remplacé, est prévenu). */
+export async function notifyTableAssigned(
+  db: DbClient,
+  input: { clubId: string; matchId: string; role: string; licencieId: string; previousLicencieId: string | null; actorLicencieId: string | null; matchDatetime: string | null },
+  now: Date = new Date(),
+): Promise<void> {
+  if (!isFuture(input.matchDatetime, now)) return;
+  const stamp = now.toISOString();
+  if (input.licencieId !== input.actorLicencieId && input.licencieId !== input.previousLicencieId) {
+    await notify(db, {
+      clubId: input.clubId,
+      kind: "TABLE_ASSIGNED",
+      dedupeKey: `table-assigned:${input.matchId}:${input.role}:${input.licencieId}:${stamp}`,
+      licencieIds: [input.licencieId],
+      title: "Table de marque",
+      body: "Tu es désigné·e à la table de marque d'un prochain match.",
+      path: (slug) => paths.tables(slug),
+    });
+  }
+  if (input.previousLicencieId && input.previousLicencieId !== input.licencieId && input.previousLicencieId !== input.actorLicencieId) {
+    await notify(db, {
+      clubId: input.clubId,
+      kind: "TABLE_REMOVED",
+      dedupeKey: `table-removed:${input.matchId}:${input.role}:${input.previousLicencieId}:${stamp}`,
+      licencieIds: [input.previousLicencieId],
+      title: "Table de marque",
+      body: "Tu n'es plus désigné·e à la table de marque d'un match.",
+      path: (slug) => paths.tables(slug),
+    });
+  }
+}
+
+/** Poste libéré : par un responsable → le titulaire est prévenu ; par le titulaire lui-même → les responsables. */
+export async function notifyTableRemoved(
+  db: DbClient,
+  input: { clubId: string; matchId: string; role: string; licencieId: string; actorLicencieId: string | null; matchDatetime: string | null },
+  now: Date = new Date(),
+): Promise<void> {
+  if (!isFuture(input.matchDatetime, now)) return;
+  const stamp = now.toISOString();
+  if (input.licencieId !== input.actorLicencieId) {
+    await notify(db, {
+      clubId: input.clubId,
+      kind: "TABLE_REMOVED",
+      dedupeKey: `table-removed:${input.matchId}:${input.role}:${input.licencieId}:${stamp}`,
+      licencieIds: [input.licencieId],
+      title: "Table de marque",
+      body: "Tu n'es plus désigné·e à la table de marque d'un match.",
+      path: (slug) => paths.tables(slug),
+    });
+    return;
+  }
+  const staff = (await staffLicencieIds(db, input.clubId, ["public_admin", "public_coordinator"])).filter((id) => id !== input.actorLicencieId);
+  await notify(db, {
+    clubId: input.clubId,
+    kind: "TABLE_WITHDRAWN",
+    dedupeKey: `table-withdrawn:${input.matchId}:${input.role}:${stamp}`,
+    licencieIds: staff,
+    title: "Désistement à la table",
+    body: "Un poste de table de marque vient de se libérer sur un prochain match.",
+    path: (slug) => paths.tables(slug),
+  });
+}
+
+/** Lavage des maillots : le coach te désigne. */
+export async function notifyLaundryAssigned(db: DbClient, input: { clubId: string; matchId: string; licencieId: string; actorLicencieId: string | null; assignedAt: string }): Promise<void> {
+  if (input.licencieId === input.actorLicencieId) return;
+  await notify(db, {
+    clubId: input.clubId,
+    kind: "LAUNDRY_ASSIGNED",
+    dedupeKey: `laundry:${input.matchId}:${input.licencieId}:${input.assignedAt}`,
+    licencieIds: [input.licencieId],
+    title: "Lavage des maillots",
+    body: "C'est ton tour de laver les maillots après un prochain match.",
+    path: (slug) => paths.match(slug, input.matchId),
+  });
+}
+
+/** Nouvelle tâche de coach : la personne désignée, sinon tous les coachs du club. */
+export async function notifyCoachTask(db: DbClient, input: { clubId: string; taskId: string; licencieId: string | null }): Promise<void> {
+  let licencieIds = input.licencieId ? [input.licencieId] : [];
+  if (!input.licencieId) {
+    const { data } = await db.from("licencies").select("id, public_coach").eq("club_id", input.clubId).eq("active", true);
+    licencieIds = ((data ?? []) as { id: string; public_coach: boolean | null }[]).filter((l) => l.public_coach === true).map((l) => l.id);
+  }
+  await notify(db, {
+    clubId: input.clubId,
+    kind: "COACH_TASK_NEW",
+    dedupeKey: `coach-task:${input.taskId}`,
+    licencieIds,
+    title: "Nouvelle tâche",
+    body: "Le club t'a confié une nouvelle tâche de coach.",
+    path: (slug) => paths.clubHome(slug),
+  });
+}
+
+/** Un joueur convoqué décline : les coachs de l'équipe doivent le savoir tout de suite. */
+export async function notifyConvocationDeclined(db: DbClient, input: { clubId: string; matchId: string; teamId: string; licencieId: string; actorLicencieId: string | null; respondedAt: string }): Promise<void> {
+  const coaches = (await teamCoachIds(db, input.clubId, input.teamId)).filter((id) => id !== input.actorLicencieId);
+  await notify(db, {
+    clubId: input.clubId,
+    kind: "CONVOCATION_DECLINED",
+    dedupeKey: `convocation-declined:${input.matchId}:${input.licencieId}:${input.respondedAt}`,
+    licencieIds: coaches,
+    title: "Absence sur une convocation",
+    body: "Un joueur convoqué ne pourra pas venir à un prochain match.",
+    path: (slug) => paths.matchManage(slug, input.matchId),
+  });
+}
+
+/** Demande de dérogation créée ou nouveau créneau proposé : coordinateurs (à défaut administrateurs), en plus de l'email. */
+export async function notifyDerogationRequestPush(db: DbClient, input: { clubId: string; requestId: string; kind: "created" | "reproposed"; actorLicencieId: string | null }, now: Date = new Date()): Promise<void> {
+  let staff = await staffLicencieIds(db, input.clubId, ["public_coordinator"]);
+  if (staff.length === 0) staff = await staffLicencieIds(db, input.clubId, ["public_admin"]);
+  await notify(db, {
+    clubId: input.clubId,
+    kind: "DEROGATION_REQUEST",
+    dedupeKey: `derogation-request:${input.requestId}:${input.kind}:${now.toISOString()}`,
+    licencieIds: staff.filter((id) => id !== input.actorLicencieId),
+    title: "Demande de dérogation",
+    body: input.kind === "created" ? "Un coach demande à déplacer un match." : "Un nouveau créneau est proposé pour une demande de dérogation.",
+    path: (slug) => paths.derogation(slug, input.requestId),
+  });
+}
+
+/** Message dans une demande : l'autre partie (le demandeur si un coordinateur écrit, les coordinateurs sinon). */
+export async function notifyDerogationMessage(db: DbClient, input: { clubId: string; requestId: string; authorLicencieId: string | null; requesterLicencieId: string | null }, now: Date = new Date()): Promise<void> {
+  let licencieIds: string[];
+  if (input.requesterLicencieId && input.requesterLicencieId !== input.authorLicencieId) licencieIds = [input.requesterLicencieId];
+  else {
+    licencieIds = await staffLicencieIds(db, input.clubId, ["public_coordinator"]);
+    if (licencieIds.length === 0) licencieIds = await staffLicencieIds(db, input.clubId, ["public_admin"]);
+  }
+  await notify(db, {
+    clubId: input.clubId,
+    kind: "DEROGATION_MESSAGE",
+    dedupeKey: `derogation-message:${input.requestId}:${now.toISOString()}`,
+    licencieIds: licencieIds.filter((id) => id !== input.authorLicencieId),
+    title: "Demande de dérogation",
+    body: "Nouveau message sur une demande de dérogation.",
+    path: (slug) => paths.derogation(slug, input.requestId),
+  });
+}
+
+/** Dérogation reçue d'un autre club sur FBI, à accepter ou refuser. */
+export async function notifyFbiIncomingDerogations(db: DbClient, input: { clubId: string; refKeys: readonly string[] }): Promise<void> {
+  if (input.refKeys.length === 0) return;
+  let staff = await staffLicencieIds(db, input.clubId, ["public_coordinator"]);
+  if (staff.length === 0) staff = await staffLicencieIds(db, input.clubId, ["public_admin"]);
+  await notify(db, {
+    clubId: input.clubId,
+    kind: "DEROGATION_REQUEST",
+    dedupeKey: `fbi-incoming:${input.clubId}:${[...input.refKeys].sort().join(",")}`,
+    licencieIds: staff,
+    title: "Dérogation à traiter",
+    body: input.refKeys.length > 1 ? "Des clubs adverses demandent à déplacer des matchs." : "Un club adverse demande à déplacer un match.",
+    path: (slug) => paths.derogations(slug),
+  });
+}
+
+/** Quelqu'un demande l'accès au club ou à une fiche : administrateurs licenciés. */
+export async function notifyAccessRequest(db: DbClient, input: { clubId: string; key: string }): Promise<void> {
+  await notify(db, {
+    clubId: input.clubId,
+    kind: "ACCESS_REQUEST",
+    dedupeKey: `access-request:${input.key}`,
+    licencieIds: await staffLicencieIds(db, input.clubId, ["public_admin"]),
+    title: "Demande d'accès",
+    body: "Une personne demande à accéder à l'espace du club.",
+    path: (slug) => paths.clubHome(slug),
+  });
+}

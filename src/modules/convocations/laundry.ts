@@ -2,6 +2,7 @@ import { forbidden, notFound } from "../../api-error.js";
 import type { LaundryCandidateDto, LaundryDto } from "../../contracts/convocations.js";
 import { currentSeasonStart } from "../../season.js";
 import type { TrainingCtx } from "../trainings/service.js";
+import { notifyLaundryAssigned } from "../push/hooks.js";
 import { audienceFor } from "./render.js";
 import { availabilityRequest, convocationOf, licRef, loadMatch, recipientsOf, requireManage, roster, type RosterEntry } from "./service.js";
 
@@ -112,6 +113,7 @@ export async function assignLaundry(ctx: TrainingCtx, matchId: string, licencieI
       { club_id: ctx.clubId, match_id: match.id, team_id: match.team_id, licencie_id: licencieId, assigned_at: now, assigned_by_user_id: ctx.actor.userId, assigned_by_licencie_id: ctx.actor.licencieId, seen_at: null, updated_at: now },
       { onConflict: "match_id,team_id" },
     );
+  await notifyLaundryAssigned(ctx.db, { clubId: ctx.clubId, matchId: match.id, licencieId, actorLicencieId: ctx.actor.licencieId, assignedAt: now });
   return laundryOf(ctx, match);
 }
 

@@ -2,6 +2,7 @@ import type { DbClient } from "../../db/client.js";
 import type { Database } from "../../db/types.js";
 import { badRequest, forbidden, notFound } from "../../api-error.js";
 import { localDateKey, parseLocalDate } from "../../util/timezone.js";
+import { notifyCoachTask } from "../push/hooks.js";
 import type { CoachTaskDto, CoachTaskHistoryDto, CoachTaskListDto, CoachTaskRecurrence, MyCoachChecklistDto } from "../../contracts/coach-tasks.js";
 
 /**
@@ -140,6 +141,7 @@ export async function createTask(
     .select("id")
     .single();
   if (error || !data) throw new Error(`Création de la tâche échouée : ${error?.message ?? "réponse vide"}`);
+  await notifyCoachTask(db, { clubId, taskId: (data as { id: string }).id, licencieId: input.licencieId });
   return (data as { id: string }).id;
 }
 

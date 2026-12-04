@@ -4,6 +4,7 @@ import { appBaseUrl } from "../../auth/account-invites.js";
 import { buildDerogationRequestEmail, buildFbiDerogationDigestEmail, type ClubBranding } from "../../email/account-emails.js";
 import { isEmailConfigured, sendEmail } from "../../email/resend.js";
 import { logError } from "../../logger.js";
+import { notifyFbiIncomingDerogations } from "../push/hooks.js";
 
 /**
  * Emails aux coordinateurs des dérogations (retour du club, 2026-10-08 :
@@ -119,6 +120,7 @@ export async function notifyFbiDerogationEvents(db: DbClient, clubId: string, ev
       else if (error.code !== "23505") logError("Trace de notification de dérogation non enregistrée", error, { clubId });
     }
     if (fresh.length === 0) return 0;
+    await notifyFbiIncomingDerogations(db, { clubId, refKeys: fresh.filter((e) => e.kind === "incoming").map((e) => e.refKey) });
 
     const club = await loadClub(db, clubId);
     if (!club) return 0;

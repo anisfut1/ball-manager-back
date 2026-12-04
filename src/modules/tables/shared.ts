@@ -7,6 +7,7 @@ import { computeMatchWindow } from "./match-window.js";
 import { DEFAULT_MATCH_DURATION_MINUTES, type TableAssignmentRole } from "./suggestion-policy.js";
 import { computeTableSuggestions, determineEligibility, type LicencieCandidateInput, type RankedCandidate, type UnavailableCandidate } from "./table-suggestion-service.js";
 import { loadClubDayContext, type ClubDayContext } from "./load-suggestion-data.js";
+import { notifyTableAssigned, notifyTableRemoved } from "../push/hooks.js";
 
 /**
  * Logique métier partagée entre le routeur ADMIN authentifié
@@ -187,6 +188,8 @@ export interface AssignTableRoleParams {
   licencie: { id: string; firstName: string; lastName: string; teamId: string | null };
   /** `null` pour une auto-affectation publique (aucun compte Supabase, voir modules/public-tables/routes.ts). */
   createdByUserId: string | null;
+  /** Licencié qui fait l'action depuis l'espace licencié (`null`/absent = administrateur du back-office) : jamais notifié de sa propre action. */
+  actorLicencieId?: string | null;
   /**
    * Retour du club, 2026-09-29 : "la personne qui va se mettre sur un
    * match ne peut pas être supprimée [ni donc remplacée] par quelqu'un
@@ -237,6 +240,7 @@ export async function assignTableRole(params: AssignTableRoleParams): Promise<As
     todayAssignmentCountByLicencieId: context.todayAssignmentCountByLicencieId,
   });
 
+  const previousLicencieId = context.existingTableAssignments.find((a) => a.matchId === params.matchId && a.role === params.role)?.licencieId ?? null;
   const acceptedMatchConflict = conflictResult?.code === "MATCH_CONFLICT" && params.allowMatchConflict === true;
   if (conflictResult && !acceptedMatchConflict) throw conflict(conflictResult.reason, conflictResult.code);
 
@@ -251,6 +255,16 @@ export async function assignTableRole(params: AssignTableRoleParams): Promise<As
     .single();
 
   if (error || !saved) throw new Error(`Enregistrement de l'affectation échoué : ${error?.message}`);
+
+  await notifyTableAssigned(serviceSupabase, {
+    clubId: params.clubId,
+    matchId: params.matchId,
+    role: params.role,
+    licencieId: params.licencie.id,
+    previousLicencieId,
+    actorLicencieId: params.actorLicencieId ?? null,
+    matchDatetime: params.matchDatetime,
+  });
 
   return {
     id: saved.id,
@@ -268,11 +282,11 @@ export async function assignTableRole(params: AssignTableRoleParams): Promise<As
  * l'affectation de quelqu'un d'autre (seul un admin, via le routeur admin
  * qui n'utilise jamais cette option, le peut).
  */
-export async function removeTableRole(clubId: string, matchId: string, role: TableAssignmentRole, opts?: { onlyIfLicencieId?: string }): Promise<void> {
+export async function removeTableRole(clubId: string, matchId: string, role: TableAssignmentRole, opts?: { onlyIfLicencieId?: string; actorLicencieId?: string | null }): Promise<void> {
   const serviceSupabase = createServiceSupabaseClient();
 
+  const { data: existing } = await serviceSupabase.from("table_assignments").select("licencie_id").eq("club_id", clubId).eq("match_id", matchId).eq("role", role).maybeSingle();
   if (opts?.onlyIfLicencieId) {
-    const { data: existing } = await serviceSupabase.from("table_assignments").select("licencie_id").eq("club_id", clubId).eq("match_id", matchId).eq("role", role).maybeSingle();
     if (!existing) return; // rien à retirer, jamais une erreur pour un poste déjà vide
     if (existing.licencie_id !== opts.onlyIfLicencieId) {
       throw forbidden("Seule la personne affectée à ce poste (ou un·e responsable du club) peut le retirer.");
@@ -281,6 +295,18 @@ export async function removeTableRole(clubId: string, matchId: string, role: Tab
 
   const { error } = await serviceSupabase.from("table_assignments").delete().eq("club_id", clubId).eq("match_id", matchId).eq("role", role);
   if (error) throw new Error(`Suppression de l'affectation échouée : ${error.message}`);
+
+  if (existing) {
+    const { data: match } = await serviceSupabase.from("matches").select("match_datetime").eq("club_id", clubId).eq("id", matchId).maybeSingle();
+    await notifyTableRemoved(serviceSupabase, {
+      clubId,
+      matchId,
+      role,
+      licencieId: existing.licencie_id as string,
+      actorLicencieId: opts?.actorLicencieId ?? null,
+      matchDatetime: (match as { match_datetime: string | null } | null)?.match_datetime ?? null,
+    });
+  }
 }
 
 function mapRankedCandidateToDto(candidate: RankedCandidate, context: ClubDayContext) {
