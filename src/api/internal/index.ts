@@ -188,16 +188,23 @@ internalRouter.get("/cron/emarque-parse", async (c) => {
 });
 
 /**
- * GET /internal/cron/push — notifications push en attente (échecs passagers à
- * réessayer, réservations abandonnées). L'envoi normal est immédiat, au
- * moment de l'action ; ce passage ne fait que rattraper. Sans clé APNs :
+ * GET /internal/cron/push — rappels programmés (veille de match, séance,
+ * table de marque, réponses en attente : modules/push/reminders.ts) puis
+ * notifications push en attente (échecs passagers à réessayer, réservations
+ * abandonnées). L'envoi sur action reste immédiat ; ce passage rattrape. Sans clé APNs :
  * `{ enabled: false }`, rien n'est fait.
  */
 internalRouter.get("/cron/push", async (c) => {
   const supabase = createServiceSupabaseClient();
   try {
     const { processOutbox } = await import("../../modules/push/service.js");
-    return c.json(await processOutbox(supabase));
+    const { runReminders } = await import("../../modules/push/reminders.js");
+    // Rappels programmés d'abord (mis en file et envoyés), puis rattrapage des envois en attente.
+    const reminders = await runReminders(supabase).catch((error: unknown) => {
+      logError("Rappels push en erreur", error);
+      return { clubs: 0, queued: 0 };
+    });
+    return c.json({ ...(await processOutbox(supabase)), reminders });
   } catch (error) {
     logError("Cron push en erreur", error);
     return c.json({ error: "push_failed" }, 500);

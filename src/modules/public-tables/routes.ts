@@ -16,6 +16,7 @@ import { buildAccessRequestEmail, buildClaimRequestEmail } from "../../email/acc
 import { PLATFORM_NAME } from "../../email/layout.js";
 import { AccessRequestDtoSchema } from "../../contracts/public-tables.js";
 import { logError } from "../../logger.js";
+import { notifyAccessRequest } from "../push/hooks.js";
 import { PutRefereeStatusDtoSchema } from "../../contracts/tables.js";
 import { generatePublicToken, hashPublicToken } from "./token.js";
 import { encryptPublicToken } from "./personal-link.js";
@@ -142,6 +143,8 @@ publicTablesRouter.post("/access-requests", async (c) => {
     c.header("Retry-After", "3600");
     return c.json({ error: { code: "RATE_LIMITED", message: "Ta demande a déjà été envoyée. Le club te répondra par email." } }, 429);
   }
+
+  await notifyAccessRequest(c.get("supabase"), { clubId: club.id, key: `access:${club.id}:${new Date().toISOString()}` });
 
   const emails = await clubAdminEmails(c.get("supabase"), club.id);
 
@@ -364,6 +367,8 @@ async function createClaimRequest(
       throw new Error(`Enregistrement de la demande échoué : ${error.message}`);
     }
   }
+
+  await notifyAccessRequest(supabase, { clubId: club.id, key: `claim:${input.licencie.id}:${expiresAt}` });
 
   const emails = await clubAdminEmails(supabase, club.id);
   const message = buildClaimRequestEmail({
@@ -602,6 +607,7 @@ publicTablesRouter.put("/matches/:matchId/table-assignments/:role", async (c) =>
     role: query.data.role,
     licencie: target,
     createdByUserId: null,
+    actorLicencieId: me.id,
     blockIfHeldBySomeoneElse: !manager,
     allowMatchConflict: body.data.ignoreMatchConflict === true,
   });
@@ -634,7 +640,7 @@ publicTablesRouter.delete("/matches/:matchId/table-assignments/:role", async (c)
 
   // Coach / admin du club : retire n'importe qui (retour du club, 2026-10-02) ; sinon seulement soi-même.
   const manager = await canManagePublicTables(supabase, club.id, me.id);
-  await removeTableRole(club.id, matchId, parsedRole.data, manager ? undefined : { onlyIfLicencieId: me.id });
+  await removeTableRole(club.id, matchId, parsedRole.data, manager ? { actorLicencieId: me.id } : { onlyIfLicencieId: me.id, actorLicencieId: me.id });
 
   return c.json({ removed: true as const });
 });

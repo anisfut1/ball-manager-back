@@ -1,0 +1,174 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildFakeClubSupabase, makeFakeClubSupabaseState, type FakeClubSupabaseState, type FakeLicencieRow, type FakeMatchRow } from "../../test-support/fake-club-supabase.js";
+import type { PushSender } from "./apns.js";
+import { notifyConvocationDeclined, notifyCoachTask, notifyLaundryAssigned, notifyTableAssigned, notifyTableRemoved } from "./hooks.js";
+import { isQuietHour, runReminders, whenLabel } from "./reminders.js";
+import { setPushSenderFactoryForTests } from "./service.js";
+
+/** Rappels programmés et déclencheurs sur action (APNs simulé, données fictives). */
+let state: FakeClubSupabaseState;
+const db = () => buildFakeClubSupabase(state);
+
+const CLUB = { id: "aaaaaaaa-0000-0000-0000-000000000000", slug: "club-a", name: "Club A", short_name: null, logo_url: null, accent_color: null, timezone: "Europe/Paris", status: "active" as const, ffbb_club_id: "A1", ffbb_enabled: true, ffbb_next_sync_at: null };
+const U15 = "11111111-1111-4111-8111-000000000015";
+const LINA = "44444444-4444-4444-8444-000000000001";
+const HUGO = "44444444-4444-4444-8444-000000000002";
+const EMMA = "44444444-4444-4444-8444-000000000003";
+const COACH = "44444444-4444-4444-8444-000000000009";
+const ADMIN = "44444444-4444-4444-8444-000000000010";
+
+function lic(id: string, firstName: string, extra: Record<string, unknown> = {}): FakeLicencieRow {
+  return { id, club_id: CLUB.id, first_name: firstName, last_name: "MARTIN", license_number: null, birth_date: "2012-01-01", email: null, phone: null, photo_url: null, active: true, team_id: U15, ...extra } as FakeLicencieRow;
+}
+function match(id: string, datetime: string, extra: Partial<FakeMatchRow> = {}): FakeMatchRow {
+  return { id, club_id: CLUB.id, numero: null, journee: null, match_datetime: datetime, is_home: true, opponent_name: "Adversaire", venue_raw_label: null, score_home: null, score_away: null, status: "scheduled", emarque_status: "not_applicable", team_id: U15, ...extra };
+}
+const outbox = () => state.notificationOutbox as { kind: string; dedupe_key: string; licencie_ids: string[]; title: string; body: string; path: string }[];
+const byKey = (prefix: string) => outbox().filter((n) => n.dedupe_key.startsWith(prefix));
+
+// Vendredi 4 décembre 2026, 12:00 à Paris.
+const NOW = new Date("2026-12-04T11:00:00.000Z");
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(NOW);
+  state = makeFakeClubSupabaseState({
+    clubs: [{ ...CLUB }],
+    teams: [{ id: U15, club_id: CLUB.id, name: "U15", sexe: "F", active: true }],
+    licencies: [
+      lic(LINA, "Lina"),
+      lic(HUGO, "Hugo"),
+      lic(EMMA, "Emma"),
+      lic(COACH, "Coach", { team_id: null, public_coach: true, coached_team_ids: [U15] }),
+      lic(ADMIN, "Admin", { team_id: null, public_admin: true }),
+    ],
+  });
+  const sender: PushSender = { send: async () => ({ ok: true }), close: () => {} };
+  setPushSenderFactoryForTests(() => sender);
+});
+afterEach(() => vi.useRealTimers());
+
+describe("heures calmes et libellés", () => {
+  it("rien entre 22 h et 7 h, heure du club", () => {
+    expect(isQuietHour(new Date("2026-12-04T05:30:00Z"), "Europe/Paris")).toBe(true); // 6 h 30
+    expect(isQuietHour(new Date("2026-12-04T06:00:00Z"), "Europe/Paris")).toBe(false); // 7 h
+    expect(isQuietHour(new Date("2026-12-04T20:59:00Z"), "Europe/Paris")).toBe(false); // 21 h 59
+    expect(isQuietHour(new Date("2026-12-04T21:00:00Z"), "Europe/Paris")).toBe(true); // 22 h
+  });
+  it("« aujourd'hui » ou « demain », à l'heure locale", () => {
+    expect(whenLabel("2026-12-04T19:00:00Z", NOW, "Europe/Paris")).toBe("aujourd'hui à 20:00");
+    expect(whenLabel("2026-12-05T09:30:00Z", NOW, "Europe/Paris")).toBe("demain à 10:30");
+  });
+  it("la nuit, aucun rappel n'est mis en file", async () => {
+    state.trainingOccurrences = [{ id: "o1", club_id: CLUB.id, team_id: U15, starts_at: "2026-12-05T08:00:00Z", status: "scheduled" }];
+    expect((await runReminders(db(), { now: new Date("2026-12-04T22:30:00Z") })).queued).toBe(0);
+    expect(outbox()).toHaveLength(0);
+  });
+});
+
+describe("rappels d'entraînement", () => {
+  it("la veille : seulement ceux qui n'ont dit ni présent ni absent, une seule fois", async () => {
+    state.trainingOccurrences = [{ id: "o1", club_id: CLUB.id, team_id: U15, starts_at: "2026-12-05T09:00:00Z", status: "scheduled" }];
+    state.trainingResponses = [{ id: "r1", club_id: CLUB.id, occurrence_id: "o1", licencie_id: LINA, response: "PRESENT" }];
+    await runReminders(db());
+    const [reminder] = byKey("training-response:o1");
+    expect(reminder?.kind).toBe("TRAINING_RESPONSE_REMINDER");
+    expect([...(reminder?.licencie_ids ?? [])].sort()).toEqual([HUGO, EMMA].sort());
+    expect(reminder?.body).toContain("demain à 10:00");
+    await runReminders(db(), { now: new Date(NOW.getTime() + 15 * 60_000) });
+    expect(byKey("training-response:o1")).toHaveLength(1);
+    expect(byKey("training-reminder:")).toHaveLength(0); // trop tôt pour le rappel du jour
+  });
+  it("le jour même, 3 h avant : toute l'équipe sauf ceux qui ont dit absent", async () => {
+    state.trainingOccurrences = [{ id: "o2", club_id: CLUB.id, team_id: U15, starts_at: "2026-12-04T13:30:00Z", status: "scheduled" }];
+    state.trainingResponses = [{ id: "r1", club_id: CLUB.id, occurrence_id: "o2", licencie_id: HUGO, response: "ABSENT" }];
+    await runReminders(db());
+    const [reminder] = byKey("training-reminder:o2");
+    expect([...(reminder?.licencie_ids ?? [])].sort()).toEqual([LINA, EMMA].sort());
+    expect(byKey("training-response:")).toHaveLength(0); // moins de 3 h : plus de relance de réponse
+  });
+  it("jamais pour une séance annulée ou déjà commencée", async () => {
+    state.trainingOccurrences = [
+      { id: "o3", club_id: CLUB.id, team_id: U15, starts_at: "2026-12-05T09:00:00Z", status: "cancelled" },
+      { id: "o4", club_id: CLUB.id, team_id: U15, starts_at: "2026-12-04T10:30:00Z", status: "scheduled" },
+    ];
+    await runReminders(db());
+    expect(outbox()).toHaveLength(0);
+  });
+});
+
+describe("rappels de match, de convocation et de table", () => {
+  it("sans convocation : rappel de la veille à toute l'équipe ; rien à plus de 24 h", async () => {
+    state.matches = [match("m1", "2026-12-05T09:00:00Z", { is_home: false }), match("m2", "2026-12-06T09:00:00Z", { is_home: false })];
+    await runReminders(db());
+    const reminders = byKey("match-reminder:");
+    expect(reminders.map((r) => r.dedupe_key)).toEqual(["match-reminder:m1"]);
+    expect([...reminders[0]!.licencie_ids].sort()).toEqual([LINA, HUGO, EMMA].sort());
+    expect(reminders[0]!.path).toBe("/public/club-a/matchs/m1");
+  });
+  it("convocation envoyée : relance des sans-réponse à J-2, rappel de match aux convoqués non absents", async () => {
+    state.matches = [match("m1", "2026-12-05T09:00:00Z", { is_home: false })];
+    state.convocations = [{ id: "c1", club_id: CLUB.id, match_id: "m1", team_id: U15, revision: 2, sent_at: "2026-12-01T10:00:00Z", reminded_at: null }];
+    state.convocationRecipients = [
+      { id: "x1", club_id: CLUB.id, convocation_id: "c1", licencie_id: LINA, response: "CONFIRMED", removed_at: null },
+      { id: "x2", club_id: CLUB.id, convocation_id: "c1", licencie_id: HUGO, response: "PENDING", removed_at: null },
+      { id: "x3", club_id: CLUB.id, convocation_id: "c1", licencie_id: EMMA, response: "DECLINED", removed_at: null },
+    ];
+    await runReminders(db());
+    expect(byKey("auto-convocation-reminder:c1:r2")[0]?.licencie_ids).toEqual([HUGO]);
+    expect([...byKey("match-reminder:m1")[0]!.licencie_ids].sort()).toEqual([LINA, HUGO].sort());
+  });
+  it("pas de relance automatique si le coach vient d'envoyer ou de relancer", async () => {
+    state.matches = [match("m1", "2026-12-05T20:00:00Z", { is_home: false })];
+    state.convocations = [{ id: "c1", club_id: CLUB.id, match_id: "m1", team_id: U15, revision: 1, sent_at: "2026-12-04T09:00:00Z", reminded_at: null }];
+    state.convocationRecipients = [{ id: "x2", club_id: CLUB.id, convocation_id: "c1", licencie_id: HUGO, response: "PENDING", removed_at: null }];
+    await runReminders(db());
+    expect(byKey("auto-convocation-reminder:")).toHaveLength(0);
+  });
+  it("table à domicile : rappel aux désignés la veille, alerte aux responsables si incomplète", async () => {
+    state.matches = [match("m1", "2026-12-05T09:00:00Z")];
+    state.tableAssignments = [{ id: "t1", club_id: CLUB.id, match_id: "m1", licencie_id: LINA, role: "SCORER" } as never];
+    await runReminders(db());
+    expect(byKey("table-eve:m1")[0]?.licencie_ids).toEqual([LINA]);
+    expect(byKey("table-incomplete:m1")[0]?.licencie_ids).toEqual([ADMIN]);
+    expect(byKey("table-soon:")).toHaveLength(0);
+  });
+  it("match annulé : aucun rappel", async () => {
+    state.matches = [match("m1", "2026-12-05T09:00:00Z", { status: "cancelled" })];
+    await runReminders(db());
+    expect(outbox()).toHaveLength(0);
+  });
+});
+
+describe("déclencheurs sur action", () => {
+  const future = "2026-12-06T14:00:00Z";
+  it("table : le désigné est prévenu, jamais celui qui s'inscrit lui-même ; l'ancien titulaire remplacé aussi", async () => {
+    await notifyTableAssigned(db(), { clubId: CLUB.id, matchId: "m1", role: "SCORER", licencieId: LINA, previousLicencieId: null, actorLicencieId: LINA, matchDatetime: future });
+    expect(outbox()).toHaveLength(0);
+    await notifyTableAssigned(db(), { clubId: CLUB.id, matchId: "m1", role: "SCORER", licencieId: HUGO, previousLicencieId: LINA, actorLicencieId: null, matchDatetime: future });
+    expect(outbox().map((n) => [n.kind, n.licencie_ids])).toEqual([
+      ["TABLE_ASSIGNED", [HUGO]],
+      ["TABLE_REMOVED", [LINA]],
+    ]);
+  });
+  it("table : retiré par un responsable → le titulaire ; désistement → les responsables ; match passé → rien", async () => {
+    await notifyTableRemoved(db(), { clubId: CLUB.id, matchId: "m1", role: "SCORER", licencieId: LINA, actorLicencieId: ADMIN, matchDatetime: future });
+    await notifyTableRemoved(db(), { clubId: CLUB.id, matchId: "m1", role: "TIMEKEEPER", licencieId: HUGO, actorLicencieId: HUGO, matchDatetime: future });
+    await notifyTableRemoved(db(), { clubId: CLUB.id, matchId: "m0", role: "SCORER", licencieId: LINA, actorLicencieId: ADMIN, matchDatetime: "2026-12-01T14:00:00Z" });
+    expect(outbox().map((n) => [n.kind, n.licencie_ids])).toEqual([
+      ["TABLE_REMOVED", [LINA]],
+      ["TABLE_WITHDRAWN", [ADMIN]],
+    ]);
+  });
+  it("lavage, tâche de coach et absence sur convocation vont à la bonne personne, sans nom dans le texte", async () => {
+    await notifyLaundryAssigned(db(), { clubId: CLUB.id, matchId: "m1", licencieId: EMMA, actorLicencieId: COACH, assignedAt: "2026-12-04T11:00:00Z" });
+    await notifyCoachTask(db(), { clubId: CLUB.id, taskId: "task-1", licencieId: null });
+    await notifyConvocationDeclined(db(), { clubId: CLUB.id, matchId: "m1", teamId: U15, licencieId: HUGO, actorLicencieId: HUGO, respondedAt: "2026-12-04T11:00:00Z" });
+    expect(outbox().map((n) => [n.kind, n.licencie_ids])).toEqual([
+      ["LAUNDRY_ASSIGNED", [EMMA]],
+      ["COACH_TASK_NEW", [COACH]],
+      ["CONVOCATION_DECLINED", [COACH]],
+    ]);
+    for (const n of outbox()) expect(`${n.title} ${n.body}`).not.toMatch(/Lina|Hugo|Emma|MARTIN/);
+  });
+});

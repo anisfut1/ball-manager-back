@@ -20,6 +20,7 @@ import { CreateDerogationDtoSchema } from "../../contracts/derogations.js";
 import { createDerogationForClub } from "../derogations/create-derogation.js";
 import { notifyDerogationRequest } from "./notify.js";
 import { notify } from "../push/service.js";
+import { notifyDerogationMessage, notifyDerogationRequestPush } from "../push/hooks.js";
 import { paths } from "../../links/links.js";
 import {
   REQUEST_COLUMNS,
@@ -82,6 +83,7 @@ async function notifyCoordinators(ctx: Ctx, input: { requestId: string; kind: "c
     comment: input.comment,
     excludeEmails: authorEmail ? [authorEmail] : [],
   });
+  await notifyDerogationRequestPush(ctx.db, { clubId: ctx.clubId, requestId: input.requestId, kind: input.kind, actorLicencieId: ctx.actor.licencieId });
 }
 
 function conflictDto(conflict: SlotConflict, venues: readonly ClubVenueRow[]) {
@@ -368,6 +370,7 @@ export async function handleMessage(ctx: Ctx, requestId: string, rawBody: unknow
   const author = await ctx.identity();
   await insertMessage(ctx.db, { club_id: ctx.clubId, request_id: row.id, ...authorColumns(ctx), author_display_name: author.name, author_role_label: roleLabelFor(ctx.actor, requestRef(row)), body: body.data.message, message_type: "USER" });
   await touch(ctx.db, row.id);
+  await notifyDerogationMessage(ctx.db, { clubId: ctx.clubId, requestId: row.id, authorLicencieId: ctx.actor.licencieId, requesterLicencieId: row.created_by_licencie_id });
 
   const fresh = (await loadRequest(ctx.db, ctx.clubId, row.id)) as RequestRow;
   return buildDetail(ctx.db, fresh, ctx.actor, await loadClubVenues(ctx.db, ctx.clubId));

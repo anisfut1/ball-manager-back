@@ -52,7 +52,7 @@ describe("/internal/* — protection par CRON_SECRET", () => {
   it("accepte le bon secret", async () => {
     const response = await call(`Bearer ${SECRET}`);
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ enabled: false });
+    expect(await response.json()).toEqual({ enabled: false, reminders: { clubs: 0, queued: 0 } });
     expect(processOutbox).toHaveBeenCalledTimes(1);
   });
 

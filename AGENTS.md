@@ -32,4 +32,4 @@ npm run lint && npm run typecheck && npm test
 
 `ARCHITECTURE.md` pour la vue d'ensemble, puis `docs/` par domaine
 (`API.md`, `AUTH.md`, `ACCOUNTS.md`, `FBI.md`, `FFBB.md`, `JOBS.md`, `EMARQUE.md`,
-`DEPLOYMENT.md`).
+`DEPLOYMENT.md`, `PUSH.md`).
