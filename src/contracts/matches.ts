@@ -183,6 +183,8 @@ export const MatchDetailsDtoSchema = z
     opponentName: z.string().nullable(),
     opponentLogoUrl: z.string().nullable(),
     venueLabel: z.string().nullable(),
+    /** Adresse de la salle (gymnase du club, sinon salle FFBB) ; `null` sans salle reliée ou sans adresse. */
+    venueAddress: z.string().nullable(),
     scoreHome: z.number().nullable(),
     scoreAway: z.number().nullable(),
     status: z.enum(["scheduled", "played", "postponed", "cancelled", "forfeit"]),
