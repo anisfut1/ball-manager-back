@@ -1,6 +1,7 @@
 import { forbidden, notFound } from "../../api-error.js";
 import type { TeamOverviewDto } from "../../contracts/trainings.js";
 import { formatTeamNameWithGender } from "../../util/team-name.js";
+import { blankToNull, loadVenueAddress } from "../club-venues/address.js";
 import { matchTeamLife } from "../convocations/service.js";
 import { canManageTeam, coachesTeam, listOccurrences, type TrainingCtx } from "./service.js";
 
@@ -19,25 +20,29 @@ export async function teamOverview(ctx: TrainingCtx, teamId: string, opts: { mem
   const now = new Date();
   const nowIso = now.toISOString();
   const [{ data: matchRows }, trainings, { data: people }] = await Promise.all([
-    ctx.db.from("matches").select("id, match_datetime, is_home, opponent_name, venue_raw_label, status").eq("club_id", ctx.clubId).eq("team_id", teamId).gte("match_datetime", nowIso).order("match_datetime", { ascending: true }).limit(5),
+    ctx.db.from("matches").select("id, match_datetime, is_home, opponent_name, venue_id, venue_raw_label, status").eq("club_id", ctx.clubId).eq("team_id", teamId).gte("match_datetime", nowIso).order("match_datetime", { ascending: true }).limit(5),
     listOccurrences(ctx, { teamIds: [teamId], from: nowIso, to: new Date(now.getTime() + 30 * 86_400_000).toISOString() }),
     ctx.db.from("licencies").select("id, first_name, last_name, photo_url, public_coach, coached_team_ids").eq("club_id", ctx.clubId).eq("active", true).eq("team_id", teamId),
   ]);
 
-  const next = ((matchRows ?? []) as { id: string; match_datetime: string | null; is_home: boolean | null; opponent_name: string | null; venue_raw_label: string | null; status: string }[]).find((m) => m.status === "scheduled");
+  const next = ((matchRows ?? []) as { id: string; match_datetime: string | null; is_home: boolean | null; opponent_name: string | null; venue_id: string | null; venue_raw_label: string | null; status: string }[]).find((m) => m.status === "scheduled");
   let nextMatch: TeamOverviewDto["nextMatch"] = null;
   if (next) {
     let convocation: NonNullable<TeamOverviewDto["nextMatch"]>["convocation"] = null;
     let availability: NonNullable<TeamOverviewDto["nextMatch"]>["availability"] = null;
     let venueName = next.venue_raw_label;
+    let venueAddress: string | null;
     if (manage) {
       const tl = await matchTeamLife(ctx, next.id);
       venueName = tl.match.venueName;
+      venueAddress = blankToNull(tl.match.venueAddress);
       const sent = tl.convocation && tl.convocation.revision > 0 ? tl.convocation : null;
       convocation = { sent: Boolean(sent), ...(sent ? sent.counts : { convoked: 0, confirmed: 0, declined: 0, pending: 0 }) };
       availability = { open: tl.availability.openedAt !== null, noResponse: tl.availability.counts.noResponse };
+    } else {
+      venueAddress = await loadVenueAddress(ctx.db, ctx.clubId, next.venue_id);
     }
-    nextMatch = { id: next.id, startsAt: next.match_datetime, isHome: next.is_home, opponent: next.opponent_name, venueName, convocation, availability };
+    nextMatch = { id: next.id, startsAt: next.match_datetime, isHome: next.is_home, opponent: next.opponent_name, venueName, venueAddress, convocation, availability };
   }
 
   const roster = ((people ?? []) as { id: string; first_name: string; last_name: string; photo_url: string | null; public_coach: boolean; coached_team_ids: string[] | null }[]).sort(
