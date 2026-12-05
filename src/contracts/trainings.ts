@@ -137,6 +137,8 @@ export const PlanningEventDtoSchema = z
     title: z.string(),
     isHome: z.boolean().nullable(),
     location: z.string().nullable(),
+    /** Adresse du lieu d'une séance (même source que `TrainingOccurrenceDto.location.address`) ; `null` pour un match. */
+    locationAddress: z.string().nullable(),
     status: z.string(),
   })
   .openapi("PlanningEventDto");
