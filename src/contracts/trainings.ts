@@ -137,6 +137,8 @@ export const PlanningEventDtoSchema = z
     title: z.string(),
     isHome: z.boolean().nullable(),
     location: z.string().nullable(),
+    /** Adresse du lieu d'une séance (même source que `TrainingOccurrenceDto.location.address`) ; `null` pour un match. */
+    locationAddress: z.string().nullable(),
     status: z.string(),
   })
   .openapi("PlanningEventDto");
@@ -201,6 +203,8 @@ export const TeamOverviewDtoSchema = z
         isHome: z.boolean().nullable(),
         opponent: z.string().nullable(),
         venueName: z.string().nullable(),
+        /** Adresse de la salle (gymnase du club, sinon salle FFBB) ; `null` sans salle reliée ou sans adresse. */
+        venueAddress: z.string().nullable(),
         /** Coach / admin : état de la convocation (null sinon). */
         convocation: z.object({ sent: z.boolean(), convoked: z.number(), confirmed: z.number(), declined: z.number(), pending: z.number() }).nullable(),
         /** Coach / admin : disponibilités demandées et sans réponse (null sinon). */

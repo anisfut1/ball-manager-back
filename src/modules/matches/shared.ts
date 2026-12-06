@@ -8,6 +8,7 @@ import { sanitizeEmarqueError } from "../../integrations/emarque/sanitize-error.
 import type { QualityWarningDto } from "../../contracts/emarque.js";
 import { compareDerogationDateDepot } from "../../integrations/fbi/derogation-row.js";
 import { formatTeamNameWithGender } from "../../util/team-name.js";
+import { loadVenueAddress } from "../club-venues/address.js";
 
 /**
  * Moteur partagé "matchs" — extrait de `modules/matches/routes.ts` (mêmes
@@ -161,7 +162,7 @@ export async function loadMatchDetails(supabase: DbClient, club: ClubRef, matchI
   const { data: match } = await supabase
     .from("matches")
     .select(
-      "id, numero, journee, match_datetime, is_home, opponent_name, opponent_logo_url, venue_raw_label, score_home, score_away, status, emarque_status, team_id, competition_id",
+      "id, numero, journee, match_datetime, is_home, opponent_name, opponent_logo_url, venue_id, venue_raw_label, score_home, score_away, status, emarque_status, team_id, competition_id",
     )
     .eq("id", matchId)
     .eq("club_id", club.id)
@@ -173,6 +174,7 @@ export async function loadMatchDetails(supabase: DbClient, club: ClubRef, matchI
     ? await supabase.from("teams").select("name, sexe").eq("id", match.team_id).eq("club_id", club.id).maybeSingle()
     : { data: null };
   const competition = match.competition_id ? (await loadCompetitionLabels(supabase, [match.competition_id])).get(match.competition_id) : undefined;
+  const venueAddress = await loadVenueAddress(supabase, club.id, match.venue_id);
 
   const [{ data: participants }, { data: coaches }, { data: officials }, { data: tableOfficials }, { data: stats }, { data: documents }, { data: latestImport }] =
     await Promise.all([
@@ -225,6 +227,7 @@ export async function loadMatchDetails(supabase: DbClient, club: ClubRef, matchI
     opponentName: match.opponent_name,
     opponentLogoUrl: match.opponent_logo_url,
     venueLabel: match.venue_raw_label,
+    venueAddress,
     scoreHome: match.score_home,
     scoreAway: match.score_away,
     status: match.status,

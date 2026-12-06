@@ -9,6 +9,7 @@ import type {
   TeamLifeMatchDto,
 } from "../../contracts/convocations.js";
 import { formatTeamNameWithGender } from "../../util/team-name.js";
+import { resolveVenueAddress } from "../club-venues/address.js";
 import { canManageTeam, coachesTeam, type TrainingCtx } from "../trainings/service.js";
 import { audienceFor, renderConvocationMessage, type ConvocationAudience } from "./render.js";
 import { laundryDutiesFor, laundryOf } from "./laundry.js";
@@ -133,7 +134,7 @@ export async function toMatchDtos(ctx: TrainingCtx, matches: MatchRow[]): Promis
           isHome: m.is_home,
           opponent: m.opponent_name,
           venueName: cv?.name ?? v?.name ?? m.venue_raw_label ?? null,
-          venueAddress: cv?.address ?? v?.address ?? null,
+          venueAddress: resolveVenueAddress(cv, v),
           status: m.status,
         },
       ];

@@ -10,6 +10,7 @@ import type {
 } from "../../contracts/trainings.js";
 import { formatTeamNameWithGender } from "../../util/team-name.js";
 import { localDateKey } from "../../util/timezone.js";
+import { blankToNull } from "../club-venues/address.js";
 import { generateOccurrences, localToUtc } from "./recurrence.js";
 import { notifyTrainingChange } from "../push/hooks.js";
 
@@ -483,7 +484,7 @@ export async function planning(ctx: TrainingCtx, input: { teamIds: string[] | "A
   const events: PlanningEventDto[] = [];
   if (kinds.includes("TRAINING")) {
     for (const t of await listOccurrences(ctx, input)) {
-      events.push({ kind: "TRAINING", id: t.id, team: t.team, startsAt: t.startsAt, endsAt: t.endsAt, title: "Entraînement", isHome: null, location: t.location.label, status: t.status });
+      events.push({ kind: "TRAINING", id: t.id, team: t.team, startsAt: t.startsAt, endsAt: t.endsAt, title: "Entraînement", isHome: null, location: t.location.label, locationAddress: blankToNull(t.location.address), status: t.status });
     }
   }
   if (kinds.includes("MATCH") && (input.teamIds === "ALL" || input.teamIds.length > 0)) {
@@ -502,6 +503,7 @@ export async function planning(ctx: TrainingCtx, input: { teamIds: string[] | "A
         title: m.opponent_name ?? "Match",
         isHome: m.is_home,
         location: m.venue_raw_label,
+        locationAddress: null,
         status: m.status,
       });
     }
