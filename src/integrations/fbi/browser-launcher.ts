@@ -1,7 +1,7 @@
 import { connect } from "node:net";
 import type { Browser } from "playwright-core";
 import { getEnv } from "../../config/env.js";
-import { logInfo } from "../../logger.js";
+import { logError, logInfo } from "../../logger.js";
 
 /**
  * Lance un Chromium headless "serverless" (playwright-core + @sparticuz/chromium)
@@ -161,7 +161,21 @@ export async function resolveFbiProxy(): Promise<FbiProxySettings | undefined> {
  */
 async function launchLocalBrowser(): Promise<Browser> {
   const { chromium } = await import("playwright-core");
-  const browser = await chromium.launch({ headless: true, args: ["--disable-blink-features=AutomationControlled"] });
+  const args = ["--disable-blink-features=AutomationControlled"];
+  // Chrome installé sur le poste d'abord (2026-12-08) : le navigateur téléchargé
+  // par Playwright avait été effacé du cache du Mac, ce qui cassait tous les
+  // envois FBI sans prévenir. `FBI_LOCAL_BROWSER_CHANNEL=bundled` force l'ancien comportement.
+  const channel = process.env.FBI_LOCAL_BROWSER_CHANNEL?.trim() || "chrome";
+  let browser: Browser;
+  if (channel === "bundled") browser = await chromium.launch({ headless: true, args });
+  else {
+    try {
+      browser = await chromium.launch({ channel, headless: true, args });
+    } catch (error) {
+      logError(`Chrome du poste (${channel}) introuvable : repli sur le Chromium de Playwright`, error);
+      browser = await chromium.launch({ headless: true, args });
+    }
+  }
   // Lancé via `tsx` (esbuild, keepNames), le code passé à `page.evaluate`
   // appelle `__name(...)`, inconnu du navigateur : sans ce no-op, recherche et
   // téléchargement « dans la page » échouent et basculent sur le repli Node.
@@ -171,6 +185,6 @@ async function launchLocalBrowser(): Promise<Browser> {
     await context.addInitScript("globalThis.__name = globalThis.__name || ((target) => target);");
     return context;
   };
-  logInfo("Lancement de Chromium local pour BrowserFbiClient (worker local)");
+  logInfo("Lancement du navigateur local pour BrowserFbiClient (worker local)", { browser: browser.version() });
   return browser;
 }
