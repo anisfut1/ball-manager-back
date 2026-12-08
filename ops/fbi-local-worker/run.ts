@@ -69,6 +69,25 @@ const MAX_JOBS_PER_PASS = Number(process.env.FBI_LOCAL_MAX_JOBS_PER_PASS || 10);
 const PAUSE_BETWEEN_JOBS_MS = Number(process.env.FBI_LOCAL_PAUSE_MS || 5_000);
 const RELOGIN = process.env.FBI_LOCAL_RELOGIN !== "never";
 /**
+ * Feuilles e-Marque (2026-12-08) : depuis le 21/11, FBI bloque l'adresse du
+ * poste 4 à 5 h presque après chaque recherche de feuille (26 blocages sur 33
+ * accès suivants, contre 1 sur 44 avant), dérogations comprises. Les feuilles
+ * restent récupérées (stats des joueurs), mais en dernier, une seule par passe,
+ * au plus une toutes les `FBI_LOCAL_EMARQUE_GAP_MIN` minutes (60 par défaut).
+ * `FBI_LOCAL_EMARQUE=0` les coupe sur ce poste.
+ */
+const EMARQUE_LOCAL = process.env.FBI_LOCAL_EMARQUE !== "0";
+const EMARQUE_GAP_MS = Number(process.env.FBI_LOCAL_EMARQUE_GAP_MIN || 60) * 60_000;
+let lastEmarqueAt = 0;
+const emarqueAllowedNow = (): boolean => EMARQUE_LOCAL && Date.now() - lastEmarqueAt >= EMARQUE_GAP_MS;
+/**
+ * FBI injoignable : la sonde s'espace (15, 30, 60 puis 120 min) au lieu de
+ * revenir à chaque passe — un blocage en cours n'est pas relancé par nos
+ * propres essais. Une écriture attendue (dérogation) garde sa propre cadence.
+ */
+let unreachableStreak = 0;
+let nextProbeAt = 0;
+/**
  * Bail FBI court, renouvelé chaque minute tant que le worker tourne (retour du
  * club, 2026-10-22 : Mac en veille de 18:02 à 18:33, envois de dérogations
  * restés en attente parce que le bail de 30 min courait encore). Poste
@@ -85,7 +104,7 @@ const KEYCHAIN_SERVICE = process.env.FBI_LOCAL_KEYCHAIN_SERVICE || "ball-manager
 const KEYCHAIN_ACCOUNT = "fbi";
 
 const { createServiceSupabaseClient } = await import("../../src/db/client.js");
-const { claimNextJobForClub } = await import("../../src/jobs/claim.js");
+const { claimNextLocalJob } = await import("../../src/jobs/claim.js");
 const { enqueueEmarqueDiscoveryJobsForClub } = await import("../../src/jobs/enqueue-emarque.js");
 const { enqueueFbiVerificationJobsForClub } = await import("../../src/jobs/enqueue-fbi-verifications.js");
 const { processReconcileScheduleJob } = await import("../../src/jobs/process-reconcile-schedule.js");
@@ -205,6 +224,33 @@ if (ASK_PASSWORD) {
   typedCredentials = { username, password };
 }
 const browser = await launchServerlessBrowser();
+/**
+ * Trace des requêtes envoyées à FBI (2026-12-08) : chemin seulement (jamais
+ * la requête ni un identifiant), compté par job, pour savoir ce qui précède
+ * un blocage de FBI. Remis à zéro après chaque job journalisé.
+ */
+const fbiRequests = new Map<string, number>();
+const tracedNewContext = browser.newContext.bind(browser);
+browser.newContext = async (options) => {
+  const context = await tracedNewContext(options);
+  context.on("request", (request) => {
+    try {
+      const url = new URL(request.url());
+      if (!url.hostname.endsWith("ffbb.com")) return;
+      const key = `${request.method()} ${url.pathname}`;
+      fbiRequests.set(key, (fbiRequests.get(key) ?? 0) + 1);
+    } catch {
+      // URL illisible : ignorée.
+    }
+  });
+  return context;
+};
+function takeFbiRequests(): { total: number; byPath: Record<string, number> } {
+  const byPath = Object.fromEntries([...fbiRequests.entries()].sort((a, b) => b[1] - a[1]).slice(0, 25));
+  const total = [...fbiRequests.values()].reduce((sum, n) => sum + n, 0);
+  fbiRequests.clear();
+  return { total, byPath };
+}
 // Session complète (scripts FBI chargés) : le calendrier et les dérogations en ont besoin.
 // Pas de limite Vercel ici : le détail de CHAQUE dérogation (demandeur, motif,
 // horaire demandé, réponse) a le temps d'être lu, jamais tronqué à 220 s.
@@ -279,7 +325,7 @@ async function pass(): Promise<void> {
 
   // Matchs tout juste passés « joués » (synchro FFBB) : recherche de feuille
   // créée dès cette passe, sans attendre le planificateur de l'API (base seule).
-  const enqueued = await enqueueEmarqueDiscoveryJobsForClub(supabase, clubId).catch(() => null);
+  const enqueued = EMARQUE_LOCAL ? await enqueueEmarqueDiscoveryJobsForClub(supabase, clubId).catch(() => null) : null;
   if (enqueued?.jobsCreated) record("enqueued", { jobsCreated: enqueued.jobsCreated }, `${enqueued.jobsCreated} nouvelle(s) feuille(s) e-Marque à chercher`);
   // Dérogations + calendrier : une fois par jour (idempotent, base seule),
   // même sans aucun match à traiter.
@@ -288,20 +334,24 @@ async function pass(): Promise<void> {
     record("enqueued", { verifications }, "vérification quotidienne des dérogations et du calendrier planifiée");
   }
 
-  const { data: due, error } = await supabase
-    .from("fbi_jobs")
-    .select("id")
-    .eq("status", "pending")
-    .eq("club_id", clubId)
-    .lte("scheduled_at", new Date().toISOString());
+  let dueQuery = supabase.from("fbi_jobs").select("id").eq("status", "pending").eq("club_id", clubId).lte("scheduled_at", new Date().toISOString());
+  // Feuille pas encore permise (coupées ou trop tôt) : elle ne doit pas faire toucher FBI.
+  if (!emarqueAllowedNow()) dueQuery = dueQuery.neq("type", "discover_emarque");
+  const { data: due, error } = await dueQuery;
   if (error) return record("pass_skipped", { error: error.message }, `lecture des jobs impossible : ${error.message}`);
   // Rien de dû : aucun accès à FBI, même pas la vérification (même règle que
   // le cron Vercel ; 2026-10-22, « intervalles de 5 min, ça va me faire ban ») —
   // la session est revérifiée à la prochaine passe qui a du travail.
   if (!due || due.length === 0) return record("idle", {}, `aucun job FBI à traiter, aucun accès à FBI${session ? " (session gardée ouverte)" : ""}`);
 
+  if (Date.now() < nextProbeAt) return record("pass_skipped", { nextProbeAt: new Date(nextProbeAt).toISOString() }, `FBI injoignable aux dernières passes : prochain essai à ${new Date(nextProbeAt).toISOString()}`);
   const reachability = await checkFbiReachability(undefined);
   await recordFbiReachability(supabase, reachability);
+  if (reachability.ok) unreachableStreak = 0;
+  else {
+    unreachableStreak += 1;
+    nextProbeAt = Date.now() + Math.min(15 * 2 ** (unreachableStreak - 1), 120) * 60_000 - 60_000;
+  }
   if (!reachability.ok) {
     return record("pass_skipped", { reachability }, `FBI injoignable (${reachability.error ?? `HTTP ${reachability.httpStatus}`}) : passe sautée, session conservée`);
   }
@@ -329,13 +379,18 @@ async function pass(): Promise<void> {
     await processWriteJobs();
     if (!session) break;
     await renewLease();
-    const job = await claimNextJobForClub(supabase, clubId, workerId);
+    const job = await claimNextLocalJob(supabase, clubId, workerId, { includeEmarque: emarqueAllowedNow() });
     if (!job) break;
     if (done > 0) await new Promise((resolve) => setTimeout(resolve, PAUSE_BETWEEN_JOBS_MS));
     const outcome = await runJob(job, session);
-    record("job", { jobId: job.id, type: job.type, matchId: job.match_id, outcome }, `${JOB_LABELS[job.type] ?? job.type}${job.match_id ? ` (match ${job.match_id})` : ""} : ${outcome}`);
+    record("job", { jobId: job.id, type: job.type, matchId: job.match_id, outcome, fbiRequests: takeFbiRequests() }, `${JOB_LABELS[job.type] ?? job.type}${job.match_id ? ` (match ${job.match_id})` : ""} : ${outcome}`);
     // Erreur : on n'enchaîne pas, la session est revérifiée à la passe suivante.
     if (outcome.startsWith("erreur")) break;
+    // Une feuille e-Marque au plus par passe, et rien après (voir EMARQUE_LOCAL).
+    if (job.type === "discover_emarque") {
+      lastEmarqueAt = Date.now();
+      break;
+    }
   }
 }
 
@@ -371,7 +426,7 @@ async function processWriteJobs(): Promise<void> {
     const job = await claimNextFbiWriteJob(supabase, clubId, workerId);
     if (!job || !session) return;
     const outcome = await runJob(job, session);
-    record("job", { jobId: job.id, type: job.type, matchId: job.match_id, outcome }, `${JOB_LABELS[job.type] ?? job.type}${job.match_id ? ` (match ${job.match_id})` : ""} : ${outcome}`);
+    record("job", { jobId: job.id, type: job.type, matchId: job.match_id, outcome, fbiRequests: takeFbiRequests() }, `${JOB_LABELS[job.type] ?? job.type}${job.match_id ? ` (match ${job.match_id})` : ""} : ${outcome}`);
   }
 }
 
@@ -413,7 +468,7 @@ const JOB_LABELS: Record<string, string> = {
 };
 
 /** Un job, dans la session gardée — jamais de connexion ni de déconnexion ici. */
-async function runJob(job: Awaited<ReturnType<typeof claimNextJobForClub>> & object, current: Session): Promise<string> {
+async function runJob(job: Awaited<ReturnType<typeof claimNextLocalJob>> & object, current: Session): Promise<string> {
   const shared = { client, session: current };
   switch (job.type) {
     case "discover_emarque": {
@@ -460,7 +515,7 @@ function stop(): void {
 process.on("SIGINT", stop);
 process.on("SIGTERM", stop);
 
-record("started", { workerId, clubId, intervalMin: INTERVAL_MIN, maxJobsPerPass: MAX_JOBS_PER_PASS, relogin: RELOGIN, ffbbLocal: FFBB_LOCAL }, `worker FBI${FFBB_LOCAL ? " + FFBB" : ""} local démarré, une passe toutes les ${INTERVAL_MIN} min — journal ${logFile} — Ctrl+C pour arrêter`);
+record("started", { workerId, clubId, intervalMin: INTERVAL_MIN, maxJobsPerPass: MAX_JOBS_PER_PASS, relogin: RELOGIN, ffbbLocal: FFBB_LOCAL, emarque: EMARQUE_LOCAL, emarqueGapMin: EMARQUE_GAP_MS / 60_000 }, `worker FBI${FFBB_LOCAL ? " + FFBB" : ""} local démarré${EMARQUE_LOCAL ? ` (une feuille e-Marque au plus toutes les ${EMARQUE_GAP_MS / 60_000} min)` : " (feuilles e-Marque coupées)"}, une passe toutes les ${INTERVAL_MIN} min — journal ${logFile} — Ctrl+C pour arrêter`);
 for (;;) {
   try {
     await pass();

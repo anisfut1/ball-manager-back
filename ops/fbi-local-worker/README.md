@@ -99,6 +99,18 @@ npm run fbi:local-worker
   traitements de la passe arrêtés ; UNE nouvelle connexion au plus tôt à la
   passe suivante (et 12 min après la précédente). `FBI_LOCAL_RELOGIN=never`
   dans `.env.fbi-local` pour l'interdire.
+- **Feuilles e-Marque espacées** (2026-12-08) : depuis le 21/11, FBI bloque
+  l'adresse du poste 4 à 5 h presque après chaque recherche de feuille
+  (26 blocages sur 33, contre 1 sur 44 avant), dérogations comprises. Les
+  feuilles restent récupérées, mais une seule par passe, après tous les autres
+  jobs, et au plus une toutes les 60 min (`FBI_LOCAL_EMARQUE_GAP_MIN`).
+  `FBI_LOCAL_EMARQUE=0` dans `.env.fbi-local` les coupe sur ce poste.
+- FBI injoignable : la sonde s'espace (15, 30, 60 puis 120 min) au lieu de
+  revenir à chaque passe.
+- Chaque job journalise les requêtes envoyées à FBI (méthode + chemin, jamais
+  de paramètre ni d'identifiant), pour repérer ce qui précède un blocage.
+- Ordre des jobs : écritures (dérogations) d'abord, puis dérogations à
+  vérifier, calendrier et licences, et les feuilles e-Marque en dernier.
 - Navigateur : le Google Chrome installé sur le Mac (mode headless), avec repli
   sur le Chromium téléchargé par Playwright s'il est absent.
   `FBI_LOCAL_BROWSER_CHANNEL=bundled` dans `.env.fbi-local` force ce dernier

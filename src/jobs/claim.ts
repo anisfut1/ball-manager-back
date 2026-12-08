@@ -73,3 +73,50 @@ export async function claimNextDiscoverJobInSession(supabase: DbClient, clubId: 
 
   return isPhantomRow(data) ? null : data;
 }
+
+/** Jobs du worker local traités ailleurs (écritures FBI : `processWriteJobs`). */
+const LOCAL_WRITE_TYPES = ["create_derogation", "respond_derogation"];
+
+/**
+ * Prochain job du worker local (ops/fbi-local-worker), sans passer par
+ * `claim_next_fbi_job_for_club` (2026-12-08) : depuis le 21/11, FBI bloque
+ * l'adresse du poste 4 à 5 h presque après chaque recherche de feuille
+ * e-Marque (26 blocages sur 33, contre 1 sur 44 avant). Dérogations,
+ * calendrier et licences passent donc d'abord, les feuilles en dernier, et
+ * seulement quand le worker les permet (`includeEmarque`).
+ */
+export async function claimNextLocalJob(supabase: DbClient, clubId: string, workerId: string, options: { includeEmarque: boolean }): Promise<FbiJobRow | null> {
+  // Jobs restés « claimed » après un arrêt brutal : remis en file (même appel que la fonction SQL).
+  await (supabase.rpc as unknown as (fn: string) => PromiseLike<unknown>)("recover_stale_fbi_jobs").then(
+    () => undefined,
+    () => undefined,
+  );
+  const excluded = options.includeEmarque ? LOCAL_WRITE_TYPES : [...LOCAL_WRITE_TYPES, "discover_emarque"];
+  const { data: candidates, error } = await supabase
+    .from("fbi_jobs")
+    .select("id, type, attempt_count, scheduled_at")
+    .eq("club_id", clubId)
+    .eq("status", "pending")
+    .lte("scheduled_at", new Date().toISOString())
+    .not("type", "in", `(${excluded.join(",")})`)
+    .order("scheduled_at", { ascending: true })
+    .limit(20);
+  if (error) throw new Error(`Réclamation d'un job FBI (worker local) échouée : ${error.message}`);
+  const ordered = orderLocalJobs((candidates ?? []) as { id: string; type: string; attempt_count: number }[]);
+  for (const next of ordered) {
+    const { data: claimed } = await supabase
+      .from("fbi_jobs")
+      .update({ status: "claimed", claimed_at: new Date().toISOString(), claimed_by: workerId, attempt_count: next.attempt_count + 1 })
+      .eq("id", next.id)
+      .eq("status", "pending")
+      .select("*")
+      .maybeSingle();
+    if (claimed) return claimed as FbiJobRow;
+  }
+  return null;
+}
+
+/** Feuilles e-Marque en dernier, ordre d'arrivée conservé pour le reste. */
+export function orderLocalJobs<T extends { type: string }>(jobs: readonly T[]): T[] {
+  return [...jobs.filter((j) => j.type !== "discover_emarque"), ...jobs.filter((j) => j.type === "discover_emarque")];
+}
