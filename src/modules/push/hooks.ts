@@ -42,6 +42,38 @@ export async function notifyMatchChange(
   });
 }
 
+/** Au-delà, un score qui apparaît est un rattrapage de synchro : pas de notification. */
+const RESULT_MAX_AGE_MS = 72 * 3_600_000;
+
+/**
+ * Synchro FFBB : le score d'un match de l'équipe vient d'être publié
+ * (il n'y en avait pas avant). Une seule notification par match.
+ */
+export async function notifyMatchResult(
+  db: DbClient,
+  input: { clubId: string; matchId: string; teamId: string | null; isHome: boolean | null; matchDatetime: string | null; scoreHome: number | null; scoreAway: number | null; diffs: readonly { field: string; oldValue?: string | null; newValue: string | null }[] },
+  now: Date = new Date(),
+): Promise<void> {
+  if (!input.teamId || input.isHome === null || input.scoreHome === null || input.scoreAway === null) return;
+  const firstScore = input.diffs.some((d) => (d.field === "score_home" || d.field === "score_away") && (d.oldValue ?? null) === null && d.newValue !== null);
+  if (!firstScore || !input.matchDatetime) return;
+  const age = now.getTime() - new Date(input.matchDatetime).getTime();
+  if (age < 0 || age > RESULT_MAX_AGE_MS) return;
+  const ours = input.isHome ? input.scoreHome : input.scoreAway;
+  const theirs = input.isHome ? input.scoreAway : input.scoreHome;
+  const outcome = ours > theirs ? "Victoire" : ours < theirs ? "Défaite" : "Match nul";
+  const licencieIds = await teamLicencieIds(db, input.clubId, input.teamId);
+  await notify(db, {
+    clubId: input.clubId,
+    kind: "MATCH_RESULT",
+    dedupeKey: `match-result:${input.matchId}`,
+    licencieIds,
+    title: "Résultat du match",
+    body: `${outcome} ${ours}-${theirs}. Retrouve le détail du match dans l'appli.`,
+    path: (slug) => paths.match(slug, input.matchId),
+  });
+}
+
 /** Séance à venir modifiée ou annulée (une seule séance, par le coach). */
 export async function notifyTrainingChange(
   db: DbClient,

@@ -6,7 +6,7 @@ import type { NormalizedCompetition, NormalizedPool, NormalizedTeamEngagement } 
 import { diffTrackedFields, mapNormalizedMatchToRow, shouldRequestEmarque } from "./mapping.js";
 import { FfbbApiError } from "./directus-client.js";
 import { logError, logInfo } from "../../logger.js";
-import { notifyMatchChange } from "../../modules/push/hooks.js";
+import { notifyMatchChange, notifyMatchResult } from "../../modules/push/hooks.js";
 import { applyFbiPrecedence, loadFbiCorrections } from "./fbi-precedence.js";
 
 type Client = SupabaseClient<Database>;
@@ -454,6 +454,17 @@ export async function syncFfbb(supabase: Client, provider: FfbbPublicProvider, c
             status: row.status ?? "scheduled",
             diffs,
             syncRunId: syncRun.id,
+          });
+
+          await notifyMatchResult(supabase, {
+            clubId: club.id,
+            matchId: upserted.id,
+            teamId: row.team_id ?? null,
+            isHome: row.is_home ?? null,
+            matchDatetime: row.match_datetime ?? null,
+            scoreHome: row.score_home ?? null,
+            scoreAway: row.score_away ?? null,
+            diffs,
           });
         } else {
           stats.matchesUnchanged += 1;

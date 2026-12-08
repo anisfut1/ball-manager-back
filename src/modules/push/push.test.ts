@@ -2,9 +2,10 @@ import { generateKeyPairSync, verify } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildFakeClubSupabase, makeFakeClubSupabaseState, type FakeClubSupabaseState, type FakeLicencieRow } from "../../test-support/fake-club-supabase.js";
 import { hashPublicToken } from "../public-tables/token.js";
+import { resetRateLimits } from "../../security/rate-limit.js";
 import { apnsPayload, isPermanentFailure, providerToken, type PushMessage, type PushResult, type PushSender } from "./apns.js";
 import { notify, OUTBOX_MAX_ATTEMPTS, processOutbox, pushTargets, setPushSenderFactoryForTests } from "./service.js";
-import { notifyMatchChange, notifyTrainingChange } from "./hooks.js";
+import { notifyMatchChange, notifyMatchResult, notifyTrainingChange } from "./hooks.js";
 
 /**
  * Notifications push (APNs simulé : AUCUN envoi réel dans ces tests).
@@ -70,6 +71,7 @@ beforeEach(() => {
   ).map(([k, id]) => ({ id: `tok-${k}`, club_id: CLUB_A.id, licencie_id: id, token_hash: hashPublicToken(`token-${k}-0000`), token_ciphertext: null, email: `${k}@example.test`, created_at: "2026-10-01T00:00:00Z", revoked_at: null, revoked_by: null }));
   apns = fakeSender();
   setPushSenderFactoryForTests(() => apns.sender);
+  resetRateLimits();
 });
 afterEach(() => vi.useRealTimers());
 
@@ -241,6 +243,30 @@ describe("déclencheurs", () => {
     await notifyMatchChange(db(), { ...base, syncRunId: "run-2", status: "cancelled", diffs: [{ field: "status", newValue: "cancelled" }] });
     expect(apns.sent.map((s) => s.message.title)).toEqual(["Match modifié", "Match annulé"]);
     expect(apns.sent[0]!.message.path).toBe("/public/club-a/matchs/m1");
+  });
+
+  it("synchro FFBB : premier score publié → « Résultat du match », une seule fois, vu depuis notre équipe", async () => {
+    await device(["token-lina-0000"], DEVICE_1);
+    const now = new Date("2026-10-18T18:00:00Z");
+    const base = { clubId: CLUB_A.id, matchId: "m1", teamId: U15, isHome: false, matchDatetime: "2026-10-18T14:00:00Z", scoreHome: 60, scoreAway: 72 };
+    const diffs = [{ field: "score_home", oldValue: null, newValue: "60" }, { field: "score_away", oldValue: null, newValue: "72" }];
+    await notifyMatchResult(db(), { ...base, diffs }, now);
+    await notifyMatchResult(db(), { ...base, diffs }, now);
+    expect(apns.sent.map((s) => s.message)).toEqual([expect.objectContaining({ title: "Résultat du match", body: "Victoire 72-60. Retrouve le détail du match dans l'appli.", path: "/public/club-a/matchs/m1" })]);
+  });
+
+  it("score corrigé, score incomplet, vieux match ou équipe inconnue : rien", async () => {
+    await device(["token-lina-0000"], DEVICE_1);
+    const now = new Date("2026-10-18T18:00:00Z");
+    const base = { clubId: CLUB_A.id, matchId: "m2", teamId: U15, isHome: true, matchDatetime: "2026-10-18T14:00:00Z", scoreHome: 60, scoreAway: 72 };
+    const first = [{ field: "score_home", oldValue: null, newValue: "60" }];
+    await notifyMatchResult(db(), { ...base, diffs: [{ field: "score_home", oldValue: "58", newValue: "60" }] }, now);
+    await notifyMatchResult(db(), { ...base, scoreAway: null, diffs: first }, now);
+    await notifyMatchResult(db(), { ...base, matchDatetime: "2026-10-01T14:00:00Z", diffs: first }, now);
+    await notifyMatchResult(db(), { ...base, teamId: null, diffs: first }, now);
+    expect(apns.sent).toHaveLength(0);
+    await notifyMatchResult(db(), { ...base, diffs: first }, now);
+    expect(apns.sent[0]!.message.body).toBe("Défaite 60-72. Retrouve le détail du match dans l'appli.");
   });
 
   it("match passé déplacé : rien", async () => {
