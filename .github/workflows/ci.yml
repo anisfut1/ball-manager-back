@@ -54,9 +54,16 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: Cache du navigateur Playwright
+        # Le téléchargement de Chromium dépassait parfois 5 min (08/12, deux fois) : gardé en cache par version du lockfile.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+
       - name: Installer Chromium (tests du client navigateur FBI)
         # Navigateur de la version de playwright-core du lockfile, avec ses bibliothèques système.
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: npx playwright-core install --with-deps chromium
 
       - name: Tests
