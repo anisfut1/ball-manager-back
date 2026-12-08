@@ -99,6 +99,10 @@ npm run fbi:local-worker
   traitements de la passe arrêtés ; UNE nouvelle connexion au plus tôt à la
   passe suivante (et 12 min après la précédente). `FBI_LOCAL_RELOGIN=never`
   dans `.env.fbi-local` pour l'interdire.
+- Navigateur : le Google Chrome installé sur le Mac (mode headless), avec repli
+  sur le Chromium téléchargé par Playwright s'il est absent.
+  `FBI_LOCAL_BROWSER_CHANNEL=bundled` dans `.env.fbi-local` force ce dernier
+  (`npx playwright install chromium` s'il a été effacé du cache).
 - Tous les jobs FBI du club passent par cette session : feuilles e-Marque,
   calendrier (`reconcile_schedule`), dérogations (`check_all_derogations`,
   `check_derogation`), licences validées (`import_licences` : export Excel de
