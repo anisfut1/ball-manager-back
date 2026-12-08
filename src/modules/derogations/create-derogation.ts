@@ -39,7 +39,7 @@ export const VERIFY_LATER_MESSAGE =
   "Envoi incertain et FBI momentanément illisible : Ball Manager vérifie lui-même sur FBI et renverra la demande automatiquement si rien n'a été enregistré — inutile de la renvoyer.";
 
 export const QUEUED_FOR_LOCAL_WORKER_MESSAGE =
-  "FBI ne répond pas au serveur (adresse bloquée par FBI). La demande est mise en attente : elle partira automatiquement dès que le poste du club se connectera à FBI — inutile de la renvoyer.";
+  "Demande enregistrée, envoi à FBI en cours : FBI n'accepte pas les envois directs de Ball Manager, elle passe par l'ordinateur du club (quelques minutes, parfois quelques heures si FBI est lent). Tu recevras une notification avec le résultat. Inutile de la renvoyer.";
 
 /** Demande interne à l'origine de l'envoi : la conversation en garde la trace. */
 export interface OfficialConversation {

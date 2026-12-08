@@ -241,6 +241,24 @@ export async function notifyFbiIncomingDerogations(db: DbClient, input: { clubId
   });
 }
 
+/**
+ * Dérogation officielle mise en attente (FBI injoignable au moment de
+ * l'envoi), traitée plus tard par le poste du club : le résultat n'est plus
+ * affiché à l'écran, coordinateurs et admins sont prévenus.
+ */
+export async function notifyDeferredDerogationOutcome(db: DbClient, input: { clubId: string; jobId: string; outcome: "success" | "error" | "unknown" }): Promise<void> {
+  const staff = await staffLicencieIds(db, input.clubId, ["public_coordinator", "public_admin"]);
+  await notify(db, {
+    clubId: input.clubId,
+    kind: "DEROGATION_UPDATED",
+    dedupeKey: `fbi-write:${input.jobId}`,
+    licencieIds: staff,
+    title: input.outcome === "success" ? "Dérogation envoyée" : "Dérogation non envoyée",
+    body: input.outcome === "success" ? "La demande de dérogation en attente est bien partie sur FBI." : "Une demande de dérogation n'a pas pu partir sur FBI : à renvoyer.",
+    path: (slug) => paths.derogations(slug),
+  });
+}
+
 /** Quelqu'un demande l'accès au club ou à une fiche : administrateurs licenciés. */
 export async function notifyAccessRequest(db: DbClient, input: { clubId: string; key: string }): Promise<void> {
   await notify(db, {
