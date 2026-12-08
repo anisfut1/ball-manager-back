@@ -125,3 +125,17 @@ describe("claimNextJobForClub", () => {
     await expect(claimNextJobForClub(supabase as any, "club-1", "admin-app#club-1#0")).rejects.toThrow(/connexion DB perdue/);
   });
 });
+
+describe("orderLocalJobs (worker local)", () => {
+  it("passe dérogations, calendrier et licences avant les feuilles e-Marque, ordre conservé", async () => {
+    const { orderLocalJobs } = await import("./claim.js");
+    const jobs = [
+      { id: "1", type: "discover_emarque" },
+      { id: "2", type: "check_all_derogations" },
+      { id: "3", type: "discover_emarque" },
+      { id: "4", type: "reconcile_schedule" },
+      { id: "5", type: "import_licences" },
+    ];
+    expect(orderLocalJobs(jobs).map((j) => j.id)).toEqual(["2", "4", "5", "1", "3"]);
+  });
+});
