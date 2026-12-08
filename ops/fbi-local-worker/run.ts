@@ -382,15 +382,14 @@ async function pass(): Promise<void> {
     const job = await claimNextLocalJob(supabase, clubId, workerId, { includeEmarque: emarqueAllowedNow() });
     if (!job) break;
     if (done > 0) await new Promise((resolve) => setTimeout(resolve, PAUSE_BETWEEN_JOBS_MS));
+    // Heure notée AVANT la feuille : une feuille en erreur compte aussi dans la pause d'une heure.
+    if (job.type === "discover_emarque") lastEmarqueAt = Date.now();
     const outcome = await runJob(job, session);
     record("job", { jobId: job.id, type: job.type, matchId: job.match_id, outcome, fbiRequests: takeFbiRequests() }, `${JOB_LABELS[job.type] ?? job.type}${job.match_id ? ` (match ${job.match_id})` : ""} : ${outcome}`);
     // Erreur : on n'enchaîne pas, la session est revérifiée à la passe suivante.
     if (outcome.startsWith("erreur")) break;
     // Une feuille e-Marque au plus par passe, et rien après (voir EMARQUE_LOCAL).
-    if (job.type === "discover_emarque") {
-      lastEmarqueAt = Date.now();
-      break;
-    }
+    if (job.type === "discover_emarque") break;
   }
 }
 
