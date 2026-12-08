@@ -163,9 +163,8 @@ async function launchLocalBrowser(): Promise<Browser> {
   const { chromium } = await import("playwright-core");
   const args = ["--disable-blink-features=AutomationControlled"];
   // Chrome installé sur le poste d'abord (2026-12-08) : le navigateur téléchargé
-  // par Playwright avait été effacé du cache du Mac, et FBI ne répondait plus à
-  // ce navigateur alors que le Chrome du poste y accédait. `FBI_LOCAL_BROWSER_CHANNEL=bundled`
-  // force l'ancien comportement.
+  // par Playwright avait été effacé du cache du Mac, ce qui cassait tous les
+  // envois FBI sans prévenir. `FBI_LOCAL_BROWSER_CHANNEL=bundled` force l'ancien comportement.
   const channel = process.env.FBI_LOCAL_BROWSER_CHANNEL?.trim() || "chrome";
   let browser: Browser;
   if (channel === "bundled") browser = await chromium.launch({ headless: true, args });
