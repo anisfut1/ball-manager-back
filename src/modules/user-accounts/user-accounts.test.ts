@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildFakeClubSupabase, makeFakeClubSupabaseState, type FakeClubSupabaseState, type FakeLicencieRow } from "../../test-support/fake-club-supabase.js";
 import { hashPublicToken } from "../public-tables/token.js";
 import { resetRateLimits } from "../../security/rate-limit.js";
+import { resetEnvCacheForTests } from "../../config/env.js";
 
 /**
  * Comptes de l'espace licencié (docs/ACCOUNTS.md) : rattachements, droits,
@@ -610,6 +611,101 @@ describe("validation et refus des rattachements par le club", () => {
       for (const secret of [SENTINEL_PHONE, "2011-03-17", "fiche-hugo@example.test", "2012-01-01"]) expect(raw).not.toContain(secret);
       expect(raw).not.toMatch(/birth|phone|ficheEmail/i);
     });
+  });
+});
+
+describe("alerte e-mail au club à chaque nouvelle demande en attente", () => {
+  const PHONE = "0699887766";
+  let sent: { to: string[]; subject: string; text: string; html: string }[];
+  let fetchStatus: number;
+
+  beforeEach(() => {
+    seedStaff();
+    process.env.RESEND_API_KEY = "re_test_not_real";
+    process.env.PUBLIC_APP_URL = "https://web.example.test";
+    resetEnvCacheForTests();
+    sent = [];
+    fetchStatus = 200;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        sent.push(JSON.parse(String(init.body)));
+        return new Response(JSON.stringify({ id: "e" }), { status: fetchStatus });
+      }),
+    );
+    for (const [id, status, role] of [["admin2", "active", "club_admin"], ["corr", "active", "correspondant_club"], ["corr-off", "inactive", "correspondant_club"], ["coach", "active", "coach"]] as const) {
+      users[id] = { email: `${id}@example.test`, emailConfirmed: true };
+      state.authUsers.push({ id, email: `${id}@example.test` } as never);
+      state.memberships.push({ id: `m-${id}`, club_id: CLUB_A.id, user_id: id, status } as never);
+      state.roles.push({ membership_id: `m-${id}`, role, scope_team_id: null } as never);
+    }
+    Object.assign(state.licencies.find((l) => l.id === HUGO)!, { phone: PHONE, email: "fiche-hugo@example.test", birth_date: "2011-03-17" });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    delete process.env.RESEND_API_KEY;
+    delete process.env.PUBLIC_APP_URL;
+    resetEnvCacheForTests();
+  });
+  const recipients = () => sent.flatMap((m) => m.to).sort();
+
+  it("fiche non staff : un envoi par club_admin et correspondant_club actif (ni inactif, ni coach)", async () => {
+    expect((await account("/links", { method: "POST", as: "pere", body: { licencieId: HUGO } })).status).toBe(201);
+    expect(recipients()).toEqual(["admin2@example.test", "admin@example.test", "corr@example.test"]);
+  });
+
+  it("fiche staff : aux club_admin seulement", async () => {
+    await account("/links", { method: "POST", as: "pere", body: { licencieId: STAFF_ADMIN } });
+    expect(recipients()).toEqual(["admin2@example.test", "admin@example.test"]);
+  });
+
+  it("contenu : prénom, initiale et lien de validation ; ni e-mail du demandeur, ni naissance, ni téléphone, ni nom complet", async () => {
+    await account("/links", { method: "POST", as: "pere", body: { licencieId: HUGO } });
+    const message = sent[0]!;
+    for (const part of [message.subject, message.text, message.html]) {
+      expect(part).not.toContain("pere@example.test");
+      for (const secret of [PHONE, "2011-03-17", "fiche-hugo@example.test", "MARTIN"]) expect(part).not.toContain(secret);
+    }
+    expect(message.text).toContain("Hugo M.");
+    expect(message.text).toContain("https://web.example.test/c/club-a/joueurs");
+  });
+
+  it("preuve forte, lien déjà actif ou demande répétée : aucun e-mail (un seul par demande)", async () => {
+    users.pere.emailConfirmed = true;
+    state.licencies.find((l) => l.id === LINA)!.email = "pere@example.test";
+    await account("/links", { method: "POST", as: "pere", body: { licencieId: LINA } });
+    state.accountLinks.push({ id: "l-prod", club_id: CLUB_A.id, user_id: "mere", licencie_id: HUGO, status: "active", source: "request" } as never);
+    await account("/links", { method: "POST", as: "mere", body: { licencieId: HUGO } });
+    expect(sent).toHaveLength(0);
+    await account("/links", { method: "POST", as: "pere", body: { licencieId: HUGO } });
+    const first = sent.length;
+    expect(first).toBeGreaterThan(0);
+    await account("/links", { method: "POST", as: "pere", body: { licencieId: HUGO } });
+    expect(sent).toHaveLength(first);
+  });
+
+  it("une erreur d'envoi ne fait pas échouer la création et ne journalise aucune adresse", async () => {
+    fetchStatus = 500;
+    const logged: string[] = [];
+    for (const method of ["error", "warn", "info", "log"] as const) vi.spyOn(console, method).mockImplementation((...args: unknown[]) => void logged.push(JSON.stringify(args)));
+    const res = await account("/links", { method: "POST", as: "pere", body: { licencieId: HUGO } });
+    expect(res.status).toBe(201);
+    expect((await json<{ status: string }>(res)).status).toBe("pending");
+    expect(state.accountLinks[0]!.status).toBe("pending");
+    expect(logged.length).toBeGreaterThan(0);
+    expect(logged.join("\n")).not.toMatch(/@example\.test/);
+  });
+
+  it("sans clé d'envoi (local) : création normale, journal de comptage sans adresse", async () => {
+    delete process.env.RESEND_API_KEY;
+    resetEnvCacheForTests();
+    const logged: string[] = [];
+    for (const method of ["error", "warn", "info", "log"] as const) vi.spyOn(console, method).mockImplementation((...args: unknown[]) => void logged.push(JSON.stringify(args)));
+    expect((await account("/links", { method: "POST", as: "pere", body: { licencieId: HUGO } })).status).toBe(201);
+    expect(sent).toHaveLength(0);
+    expect(logged.join("\n")).toMatch(/alerte club/);
+    expect(logged.join("\n")).not.toMatch(/@example\.test/);
   });
 });
 

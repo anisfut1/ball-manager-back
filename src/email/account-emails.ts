@@ -108,6 +108,29 @@ export function buildClaimRequestEmail(input: { club: ClubBranding; licencieName
 }
 
 /**
+ * Nouvelle demande de rattachement sans preuve, à valider par le club. Volontairement SANS
+ * adresse du demandeur, date de naissance ni téléphone : prénom et initiale du nom seulement.
+ */
+export function buildLinkRequestEmail(input: { club: ClubBranding; licencieLabel: string; staff: boolean; audience: "administrateur" | "responsable"; link: string }) {
+  const subject = `Demande de rattachement à valider — ${input.club.name}`;
+  const { html, text } = renderEmail({
+    preheader: `Un compte demande à suivre ${input.licencieLabel}.`,
+    eyebrow: input.club.name,
+    title: "Nouvelle demande de rattachement",
+    paragraphs: [
+      `Un compte demande à suivre ${input.licencieLabel} dans l'espace de ${input.club.name}, sans pouvoir le prouver (adresse ou lien personnel inconnus).`,
+      "Tant que tu n'as pas validé, ce compte n'a aucun accès. Ouvre la liste pour accepter ou refuser.",
+      ...(input.staff ? ["Cette fiche donne des droits de gestion : seul un administrateur du club peut valider."] : []),
+    ],
+    button: { label: "Voir les demandes", href: input.link },
+    footer: [`Tu reçois cet email parce que tu es ${input.audience} de ${input.club.name} sur ${PLATFORM_NAME}.`],
+    accentColor: input.club.accentColor,
+    logoUrl: input.club.logoUrl,
+  });
+  return { subject, html, text };
+}
+
+/**
  * Nouvelle demande de dérogation d'un coach (ou nouveau créneau reproposé) —
  * retour du club, 2026-10-08 : « si c'est un coach qui fait une demande, ça
  * envoie un mail au coordinateur, avec le lien pour gérer ça ».

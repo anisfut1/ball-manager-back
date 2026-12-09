@@ -7,6 +7,8 @@ import { isPersonalLinkExpired } from "../public-tables/token.js";
 import { licencieFromToken } from "../public/personal-token.js";
 import { resolveDeviceSession } from "../device-auth/service.js";
 import { isAccountClubAdmin } from "../device-auth/admin-session.js";
+import { logError } from "../../logger.js";
+import { notifyClubOfPendingLink } from "./notify.js";
 
 /**
  * Comptes utilisateurs de l'espace licencié (docs/ACCOUNTS.md).
@@ -164,7 +166,18 @@ export async function requestLink(
   }
   // Sans preuve : demande EN ATTENTE, aucun accès tant que le club n'a pas validé (fiche staff ou non).
   // Un lien déjà actif (ancien lien `request`) reste actif ; un lien retiré par le club reste refusé.
-  return upsertLink(db, { clubId, userId: user.id, licencieId: input.licencieId, status: "pending", source: "request" }, now);
+  const { data: before } = await db.from("account_licencie_links").select("status").eq("user_id", user.id).eq("licencie_id", input.licencieId).maybeSingle();
+  const status = await upsertLink(db, { clubId, userId: user.id, licencieId: input.licencieId, status: "pending", source: "request" }, now);
+  // Un seul e-mail par demande : seulement quand le lien devient `pending` (pas pour une demande répétée ni un lien déjà actif).
+  if (status === "pending" && (before as { status: LinkStatus } | null)?.status !== "pending") {
+    try {
+      const { data: link } = await db.from("account_licencie_links").select("id").eq("user_id", user.id).eq("licencie_id", input.licencieId).maybeSingle();
+      await notifyClubOfPendingLink(db, { clubId, linkId: (link as { id: string } | null)?.id ?? "", licencieId: input.licencieId, staff: await isStaffLicencie(db, clubId, input.licencieId) });
+    } catch (error) {
+      logError("alerte club : préparation de la notification en erreur", error, { clubId });
+    }
+  }
+  return status;
 }
 
 /** Reprise d'une session d'appareil existante (app iOS d'avant les comptes) : toutes ses personnes deviennent actives sur le compte. */
