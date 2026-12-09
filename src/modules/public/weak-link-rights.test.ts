@@ -10,7 +10,7 @@ import { resetRateLimits } from "../../security/rate-limit.js";
  * lien personnel du vrai titulaire gardent tous leurs droits. Données fictives.
  */
 let state: FakeClubSupabaseState;
-const users: Record<string, string> = { faible: "faible@example.test", fort: "fort@example.test", famille: "famille@example.test" };
+const users: Record<string, string> = { faible: "faible@example.test", fort: "fort@example.test", famille: "famille@example.test", valide: "valide@example.test" };
 
 vi.mock("../../auth/jwt.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../auth/jwt.js")>();
@@ -66,6 +66,7 @@ beforeEach(() => {
   link("faible", STAFF, "request");
   link("fort", STAFF, "personal_link");
   link("famille", STAFF, "request");
+  link("valide", STAFF, "admin");
   link("famille", KID, "personal_link");
   state.publicTokens.push({ id: "tok-staff", club_id: CLUB.id, licencie_id: STAFF, token_hash: hashPublicToken(STAFF_TOKEN), email: null, revoked_at: null } as never);
 });
@@ -208,6 +209,17 @@ describe("lieu 6 : checklist des coachs", () => {
   it("lien faible : pas coach ; lien fort : coach", async () => {
     expect((await json<{ isCoach: boolean }>(await get("/coach-tasks", "faible"))).isCoach).toBe(false);
     expect((await json<{ isCoach: boolean }>(await get("/coach-tasks", "fort"))).isCoach).toBe(true);
+  });
+});
+
+describe("source `admin` (rattachement validé par le club, scripts de reprise) : traitée comme forte", () => {
+  it("un lien `admin` vers une fiche staff garde tous ses droits", async () => {
+    const me = await json<{ isClubAdmin: boolean; derogationRequests: { canManage: boolean }; tables: { canManage: boolean } }>(await get("/me", "valide"));
+    expect(me).toMatchObject({ isClubAdmin: true, derogationRequests: { canManage: true }, tables: { canManage: true } });
+    expect((await get("/derogations", "valide")).status).toBe(200);
+    expect((await get("/coach-tasks/admin", "valide")).status).toBe(200);
+    expect((await get("/derogation-requests/context", "valide")).status).toBe(200);
+    expect((await json<{ roles: Record<string, boolean> }>(await get("/home", "valide"))).roles).toEqual({ coach: true, coordinator: true, admin: true });
   });
 });
 
