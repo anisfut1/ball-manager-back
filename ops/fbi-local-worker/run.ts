@@ -88,6 +88,22 @@ const emarqueAllowedNow = (): boolean => EMARQUE_LOCAL && Date.now() - lastEmarq
 let unreachableStreak = 0;
 let nextProbeAt = 0;
 /**
+ * Sortie de veille (2026-12-08 : Mac capot fermé sur batterie, réveils de
+ * moins d'une minute) : le réseau n'est pas encore revenu, la première requête
+ * FBI échoue et passait pour un blocage. Un trou de plus de 30 s dans ce
+ * battement signale un réveil ; on laisse alors 60 s au réseau avant FBI.
+ */
+const WAKE_GAP_MS = 30_000;
+const WAKE_GRACE_MS = 60_000;
+let lastHeartbeat = Date.now();
+let wokeAt = 0;
+setInterval(() => {
+  const now = Date.now();
+  if (now - lastHeartbeat > WAKE_GAP_MS) wokeAt = now;
+  lastHeartbeat = now;
+}, 5_000);
+const justWokeUp = (): boolean => Date.now() - wokeAt < WAKE_GRACE_MS;
+/**
  * Bail FBI court, renouvelé chaque minute tant que le worker tourne (retour du
  * club, 2026-10-22 : Mac en veille de 18:02 à 18:33, envois de dérogations
  * restés en attente parce que le bail de 30 min courait encore). Poste
@@ -344,6 +360,7 @@ async function pass(): Promise<void> {
   // la session est revérifiée à la prochaine passe qui a du travail.
   if (!due || due.length === 0) return record("idle", {}, `aucun job FBI à traiter, aucun accès à FBI${session ? " (session gardée ouverte)" : ""}`);
 
+  if (justWokeUp()) return record("pass_skipped", { wokeAt: new Date(wokeAt).toISOString() }, "sortie de veille : FBI attendu une minute, le temps que le réseau revienne");
   if (Date.now() < nextProbeAt) return record("pass_skipped", { nextProbeAt: new Date(nextProbeAt).toISOString() }, `FBI injoignable aux dernières passes : prochain essai à ${new Date(nextProbeAt).toISOString()}`);
   const reachability = await checkFbiReachability(undefined);
   await recordFbiReachability(supabase, reachability);
@@ -399,6 +416,8 @@ async function pass(): Promise<void> {
  * aux mêmes conditions qu'une passe ; sinon l'écriture attend la passe suivante.
  */
 async function processWriteJobs(): Promise<void> {
+  // Réseau pas encore revenu après une veille : l'envoi attend la minute suivante.
+  if (justWokeUp()) return;
   await processCaptureRequest();
   for (;;) {
     const { data: waiting } = await supabase

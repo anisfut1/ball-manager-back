@@ -135,3 +135,7 @@ npm run fbi:local-worker
   dérogation partent alors par Vercel).
 - Le Mac doit rester allumé et éveillé (`caffeinate -i npm run fbi:local-worker`
   empêche la veille pendant que le worker tourne).
+  Capot fermé sur batterie, macOS s'endort quand même : laisser le Mac
+  branché et le capot ouvert. Au réveil, le worker attend 60 s avant de
+  toucher FBI, pour qu'un réseau pas encore revenu ne passe pas pour un
+  blocage.
