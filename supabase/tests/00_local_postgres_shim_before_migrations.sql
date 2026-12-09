@@ -12,7 +12,17 @@ create schema if not exists auth;
 
 create table if not exists auth.users (
   id uuid primary key default gen_random_uuid(),
-  email text
+  email text,
+  banned_until timestamptz,
+  deleted_at timestamptz
+);
+
+-- Sessions GoTrue (lues par `account_push_targets`).
+create table if not exists auth.sessions (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users (id) on delete cascade,
+  created_at timestamptz,
+  not_after timestamptz
 );
 
 -- Supabase's auth.uid() lit le claim JWT "sub" injecté par PostgREST à
