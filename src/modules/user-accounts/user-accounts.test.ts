@@ -209,6 +209,53 @@ describe("rattachement sans preuve vers une fiche staff (hotfix)", () => {
   });
 });
 
+describe("montée de source : une preuve forte remplace le lien sans preuve (hotfix)", () => {
+  beforeEach(seedStaff);
+  const weakLink = (userId: string, licencieId: string) => state.accountLinks.push({ id: `l-${userId}-${licencieId}`, club_id: CLUB_A.id, user_id: userId, licencie_id: licencieId, status: "active", source: "request" });
+  const me = async (as: string) => json<{ isClubAdmin: boolean; tables: { canManage: boolean } }>(await call("/v1/public/clubs/club-a/me", { as }));
+
+  it("lien request vers une fiche staff, puis e-mail vérifié connu de la fiche : source email_match, droits rendus", async () => {
+    weakLink("mere", STAFF_ADMIN);
+    state.licencies.find((l) => l.id === STAFF_ADMIN)!.email = "Mere@Example.test";
+    expect((await me("mere")).isClubAdmin).toBe(false);
+    const res = await account("/links", { method: "POST", as: "mere", body: { licencieId: STAFF_ADMIN } });
+    expect(res.status).toBe(201);
+    expect(state.accountLinks).toHaveLength(1);
+    expect(state.accountLinks[0]).toEqual(expect.objectContaining({ status: "active", source: "email_match" }));
+    expect(await me("mere")).toMatchObject({ isClubAdmin: true, tables: { canManage: true } });
+  });
+
+  it("lien request vers une fiche staff, puis lien personnel : source personal_link, droits rendus", async () => {
+    weakLink("pere", STAFF_ADMIN);
+    state.publicTokens.push({ id: "tok-admin", club_id: CLUB_A.id, licencie_id: STAFF_ADMIN, token_hash: hashPublicToken("admin-token-123456"), email: null, revoked_at: null } as never);
+    await account("/links", { method: "POST", as: "pere", body: { licencieId: STAFF_ADMIN, personalLinkToken: "admin-token-123456" } });
+    expect(state.accountLinks[0]!.source).toBe("personal_link");
+    expect((await me("pere")).isClubAdmin).toBe(true);
+  });
+
+  it("sentinelle : un lien fort ne redescend jamais en request par une nouvelle demande", async () => {
+    state.accountLinks.push({ id: "l-fort", club_id: CLUB_A.id, user_id: "pere", licencie_id: STAFF_ADMIN, status: "active", source: "personal_link" });
+    const res = await account("/links", { method: "POST", as: "pere", body: { licencieId: STAFF_ADMIN } });
+    expect(res.status).toBe(201);
+    expect(state.accountLinks[0]!.source).toBe("personal_link");
+    expect((await me("pere")).isClubAdmin).toBe(true);
+  });
+
+  it("sentinelle : une nouvelle demande sans preuve laisse un lien request en request (pas de droits)", async () => {
+    weakLink("pere", STAFF_ADMIN);
+    await account("/links", { method: "POST", as: "pere", body: { licencieId: STAFF_ADMIN } });
+    expect(state.accountLinks[0]!.source).toBe("request");
+    expect((await me("pere")).isClubAdmin).toBe(false);
+  });
+
+  it("sentinelle : un lien retiré (refused) garde son comportement : LINK_REMOVED_BY_CLUB", async () => {
+    state.accountLinks.push({ id: "l-refused", club_id: CLUB_A.id, user_id: "pere", licencie_id: STAFF_ADMIN, status: "refused", source: "request" });
+    const denied = await account("/links", { method: "POST", as: "pere", body: { licencieId: STAFF_ADMIN } });
+    expect((await json<{ error: { code: string } }>(denied)).error.code).toBe("LINK_REMOVED_BY_CLUB");
+    expect(state.accountLinks[0]!.status).toBe("refused");
+  });
+});
+
 describe("droits : le compte agit pour ses licenciés ACTIFS seulement", () => {
   it("aucun lien : NO_LINKED_LICENCIE ; en attente : pas encore de droits", async () => {
     await expect(licencieFromRequest(req({ authorization: "Bearer jwt-pere" }), buildFakeClubSupabase(state), CLUB_A.id)).rejects.toMatchObject({ code: "NO_LINKED_LICENCIE" });

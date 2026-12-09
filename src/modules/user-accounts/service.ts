@@ -103,10 +103,16 @@ export async function isStaffLicencie(db: DbClient, clubId: string, licencieId: 
 }
 
 async function upsertLink(db: DbClient, input: { clubId: string; userId: string; licencieId: string; status: LinkStatus; source: LinkSource; decidedBy?: string | null }, now: Date): Promise<LinkStatus> {
-  const { data: existing } = await db.from("account_licencie_links").select("id, status").eq("user_id", input.userId).eq("licencie_id", input.licencieId).maybeSingle();
-  const current = existing as { id: string; status: LinkStatus } | null;
-  // Un lien actif ne redescend jamais en attente par une nouvelle demande.
-  if (current?.status === "active") return "active";
+  const { data: existing } = await db.from("account_licencie_links").select("id, status, source").eq("user_id", input.userId).eq("licencie_id", input.licencieId).maybeSingle();
+  const current = existing as { id: string; status: LinkStatus; source: LinkSource } | null;
+  if (current?.status === "active") {
+    // Une preuve forte remplace la source d'un lien sans preuve (sinon un titulaire déjà lié en `request` resterait sans droits).
+    if (isWeakLinkSource(current.source) && !isWeakLinkSource(input.source)) {
+      await db.from("account_licencie_links").update({ source: input.source, decided_at: now.toISOString(), decided_by: input.decidedBy ?? null }).eq("id", current.id);
+    }
+    // Un lien actif ne redescend jamais en attente ni en `request` par une nouvelle demande.
+    return "active";
+  }
   // Rattachement retiré par le club : seule une preuve forte (ou l'admin) le rétablit.
   if (current?.status === "refused" && input.source === "request") throw forbidden("Le club a retiré ce rattachement. Contacte le club.", "LINK_REMOVED_BY_CLUB");
   const decided = input.status === "active" ? { decided_at: now.toISOString(), decided_by: input.decidedBy ?? null } : { decided_at: null, decided_by: null };
