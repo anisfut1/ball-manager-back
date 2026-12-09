@@ -323,6 +323,11 @@ export interface FakeClubSupabaseState {
   accountLinks: FakeRow[];
   accountInvites: FakeRow[];
   accountPushTokens: FakeRow[];
+  /** `auth.sessions` (id, user_id, not_after) lues par `rpc("account_push_targets")`. */
+  authSessions: FakeRow[];
+  /** `rpc("account_push_targets")` : appels reçus et panne simulée. */
+  accountPushTargetsCalls: { p_club_id: string; p_user_ids: string[] }[];
+  accountPushTargetsError: boolean;
   coachTasks: FakeRow[];
   coachTaskCompletions: FakeRow[];
   coachTaskEvents: FakeRow[];
@@ -397,6 +402,9 @@ export function makeFakeClubSupabaseState(overrides: Partial<FakeClubSupabaseSta
     accountLinks: [],
     accountInvites: [],
     accountPushTokens: [],
+    authSessions: [],
+    accountPushTargetsCalls: [],
+    accountPushTargetsError: false,
     coachTasks: [],
     coachTaskCompletions: [],
     coachTaskEvents: [],
@@ -619,6 +627,19 @@ function queryable<T extends object>(rows: T[]) {
     },
   };
   return api;
+}
+
+/** Même règle que la fonction SQL (prouvée par supabase/tests/account_push_session.sql). */
+function fakeAccountPushTargets(state: FakeClubSupabaseState, args: { p_club_id: string; p_user_ids: string[] }) {
+  state.accountPushTargetsCalls.push(args);
+  if (state.accountPushTargetsError) return { data: null, error: { message: "panne simulée" } };
+  const now = Date.now();
+  const valid = (t: FakeRow) => {
+    if (!t.auth_session_id) return now - new Date(t.last_seen_at as string).getTime() < 30 * 24 * 3_600_000;
+    return state.authSessions.some((s) => s.id === t.auth_session_id && s.user_id === t.user_id && (!s.not_after || new Date(s.not_after as string).getTime() > now));
+  };
+  const rows = state.accountPushTokens.filter((t) => t.club_id === args.p_club_id && args.p_user_ids.includes(t.user_id as string) && !t.revoked_at && valid(t));
+  return { data: rows.map((t) => ({ token: t.token, environment: t.environment })), error: null };
 }
 
 /**
@@ -1298,7 +1319,8 @@ export function buildFakeClubSupabase(state: FakeClubSupabaseState): any {
           throw new Error(`Table inattendue dans le fake Supabase de test : ${table}`);
       }
     },
-    rpc(fn: string, args?: { p_club_id?: string; p_integration?: string; p_licencie_ids?: string[] }) {
+    rpc(fn: string, args?: { p_club_id?: string; p_integration?: string; p_licencie_ids?: string[]; p_user_ids?: string[] }) {
+      if (fn === "account_push_targets") return Promise.resolve(fakeAccountPushTargets(state, args as { p_club_id: string; p_user_ids: string[] }));
       if (fn === "delete_licencie_access") return Promise.resolve(fakeDeleteLicencieAccess(state, args as { p_club_id: string; p_licencie_ids: string[] }));
       if (fn === "is_platform_admin") return Promise.resolve({ data: state.isPlatformAdmin, error: null });
       if (fn === "try_acquire_sync_lock") {

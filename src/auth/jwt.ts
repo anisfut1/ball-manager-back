@@ -6,9 +6,23 @@ export interface AuthUser {
   email: string | null;
   /** Adresse vérifiée (code reçu par email) : seule une adresse vérifiée peut prouver un lien avec une fiche. */
   emailConfirmed?: boolean;
+  /** Session Supabase du jeton (claim `session_id`) ; `null` s'il n'en porte pas. */
+  sessionId?: string | null;
 }
 
 const BEARER_PREFIX = "Bearer ";
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Claim `session_id` — à ne lire que sur un jeton DÉJÀ validé par Supabase Auth : aucune signature n'est vérifiée ici. */
+function sessionIdClaim(verifiedToken: string): string | null {
+  try {
+    const claims = JSON.parse(Buffer.from(verifiedToken.split(".")[1] ?? "", "base64url").toString("utf8")) as { session_id?: unknown } | null;
+    const id = claims?.session_id;
+    return typeof id === "string" && UUID.test(id) ? id : null;
+  } catch {
+    return null;
+  }
+}
 
 /** Extrait le JWT de l'en-tête `Authorization: Bearer <jwt>` — jamais un autre format. */
 export function extractBearerToken(authorizationHeader: string | undefined): string {
@@ -33,5 +47,5 @@ export async function verifyAccessToken(token: string): Promise<AuthUser> {
     throw unauthorized("Jeton invalide ou expiré.");
   }
 
-  return { id: data.user.id, email: data.user.email ?? null, emailConfirmed: Boolean(data.user.email_confirmed_at) };
+  return { id: data.user.id, email: data.user.email ?? null, emailConfirmed: Boolean(data.user.email_confirmed_at), sessionId: sessionIdClaim(token) };
 }

@@ -113,7 +113,7 @@ publicAccountRouter.put("/push-token", async (c) => {
   limit(c, "push", 20);
   const user = await requireAccount(c);
   const body = await parse(AccountPushTokenDtoSchema, c);
-  await registerAccountPushToken(c.get("supabase"), { userId: user.id, clubId: c.get("publicClub").id }, body);
+  await registerAccountPushToken(c.get("supabase"), { userId: user.id, clubId: c.get("publicClub").id, sessionId: user.sessionId ?? null }, body);
   return c.body(null, 204);
 });
 

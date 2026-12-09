@@ -912,6 +912,7 @@ export interface Database {
           last_seen_at: string;
           revoked_at: string | null;
           revoked_reason: string | null;
+          auth_session_id: string | null;
         },
         {
           id?: string;
@@ -925,6 +926,7 @@ export interface Database {
           last_seen_at?: string;
           revoked_at?: string | null;
           revoked_reason?: string | null;
+          auth_session_id?: string | null;
         }
       >;
 
@@ -1800,6 +1802,7 @@ export interface Database {
       claim_next_fbi_job_for_club: Fn<{ p_club_id: string; p_worker_id: string }, FbiJobRow | null>;
       claim_next_discover_job_in_session: Fn<{ p_club_id: string; p_worker_id: string }, FbiJobRow | null>;
       delete_licencie_access: Fn<{ p_club_id: string; p_licencie_ids: string[] }, string[]>;
+      account_push_targets: Fn<{ p_club_id: string; p_user_ids: string[] }, { token: string; environment: "development" | "production" }[]>;
     };
     Enums: {
       club_role: ClubRole;
