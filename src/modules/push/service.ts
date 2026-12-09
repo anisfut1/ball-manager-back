@@ -10,7 +10,8 @@ import { apnsConfig, createApnsSender, type PushEnvironment, type PushSender } f
  * Destinataires = des LICENCIÉS. Les appareils sont résolus au moment de
  * l'envoi : session d'appareil active, droit encore adossé à un lien
  * personnel valide, jeton push non révoqué. Déconnexion, lien réinitialisé
- * ou session expirée => plus de notification, sans autre nettoyage.
+ * ou session expirée => plus de notification, sans autre nettoyage. Pour un
+ * compte : la session Supabase qui a enregistré le jeton doit exister encore.
  */
 
 export type NotificationKind =
@@ -140,13 +141,19 @@ export async function pushTargets(db: DbClient, clubId: string, licencieIds: rea
   return [...byToken.values()];
 }
 
-/** Comptes (docs/ACCOUNTS.md) : tous les comptes qui suivent ces licenciés (lien actif) et leurs iPhone. */
+/**
+ * Comptes (docs/ACCOUNTS.md) : tous les comptes qui suivent ces licenciés
+ * (lien actif) et leurs iPhone dont la session existe encore. Une seule
+ * requête pour le lot. En cas d'échec, une erreur est levée : jamais de repli
+ * sur une lecture sans filtre de session.
+ */
 async function accountPushTargets(db: DbClient, clubId: string, licencieIds: readonly string[]): Promise<PushTarget[]> {
   const { data: links } = await db.from("account_licencie_links").select("user_id").eq("club_id", clubId).eq("status", "active").in("licencie_id", [...licencieIds]);
   const userIds = [...new Set(((links ?? []) as { user_id: string }[]).map((l) => l.user_id))];
   if (userIds.length === 0) return [];
-  const { data: tokenRows } = await db.from("account_push_tokens").select("token, environment").eq("club_id", clubId).in("user_id", userIds).is("revoked_at", null);
-  return ((tokenRows ?? []) as { token: string; environment: PushEnvironment }[]).map((t) => ({ token: t.token, environment: t.environment }));
+  const { data, error } = await db.rpc("account_push_targets", { p_club_id: clubId, p_user_ids: userIds });
+  if (error) throw new Error(`Jetons push des comptes illisibles : ${error.message}`);
+  return ((data ?? []) as PushTarget[]).map((t) => ({ token: t.token, environment: t.environment }));
 }
 
 /** Sessions d'appareil (avant les comptes) : droit adossé à un lien personnel encore valide. */
@@ -306,9 +313,16 @@ async function claim(db: DbClient, row: OutboxRow, now: Date): Promise<boolean> 
  */
 async function deliver(db: DbClient, sender: PushSender, row: OutboxRow, now: Date = new Date()): Promise<"sent" | "retry" | "failed" | "skipped"> {
   if (!(await claim(db, row, now))) return "skipped";
-  const targets = await pushTargets(db, row.club_id, row.licencie_ids, now);
+  let targets: PushTarget[] = [];
   let delivered = 0;
   let transient: string | null = null;
+  try {
+    targets = await pushTargets(db, row.club_id, row.licencie_ids, now);
+  } catch (error) {
+    // Personne n'est notifié sans filtre : la notification repart plus tard.
+    logError("Destinataires push illisibles", error);
+    transient = "Destinataires illisibles";
+  }
   for (const target of targets) {
     const result = await sender.send(target.token, target.environment, { title: row.title, body: row.body, path: row.path, threadId: row.kind, collapseId: row.dedupe_key });
     if (result.ok) delivered += 1;

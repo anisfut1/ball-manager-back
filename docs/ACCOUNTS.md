@@ -73,6 +73,18 @@ compte. À l'envoi, les destinataires (des licenciés) sont résolus vers tous
 les comptes qui les suivent avec un lien actif : le père et la mère reçoivent
 la convocation.
 
+Le jeton est enregistré avec la session Supabase (`session_id` du JWT) et
+n'est utilisé que tant qu'elle existe (fonction `account_push_targets`,
+migration `20261209140000_account_push_session.sql`) : mot de passe changé,
+déconnexion de toutes les sessions (le web), compte supprimé ou banni coupent
+l'envoi. Un jeton sans session (enregistré avant) reste envoyable 30 jours
+après son dernier enregistrement. Si cette lecture échoue, la notification
+reste en file et rien n'est envoyé.
+
+Limite : l'app ne ferme pas la session Supabase à la déconnexion, elle retire
+seulement le jeton. Une déconnexion faite hors ligne laisse donc le téléphone
+recevoir (à corriger côté app).
+
 ## Suppression
 
 `DELETE /v1/public/clubs/{slug}/account` supprime l'utilisateur Auth et, en
