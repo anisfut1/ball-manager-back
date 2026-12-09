@@ -78,7 +78,11 @@ la convocation.
 `DELETE /v1/public/clubs/{slug}/account` supprime l'utilisateur Auth et, en
 cascade, ses liens et jetons push. Les fiches sportives restent au club et
 les autres comptes de la famille ne sont pas touchés. Un compte
-administrateur du club passe par la plateforme.
+`club_admin` actif dans **n'importe quel** club est refusé (403
+`ADMIN_ACCOUNT`, message actionnable) : un autre administrateur doit d'abord
+lui retirer le rôle. Un auteur de dérogations peut se supprimer : ses demandes
+et propositions restent, le lien vers le compte passe à `null` et le nom
+affiché est conservé (`on delete set null`).
 
 ## Tables
 

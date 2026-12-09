@@ -597,3 +597,65 @@ describe("emails au coordinateur — retour du club, 2026-10-08 : « si c'est un
     expect(sent.map((m) => m.to[0])).toEqual(["claire@club-a.test"]);
   });
 });
+
+describe("auteur supprimé (compte effacé : created_by_user_id / proposed_by_user_id / author_user_id à null)", () => {
+  async function requestWithDeletedAuthor(): Promise<string> {
+    const created = await json<Detail>(await createRequest());
+    // Ce que fait la base à la suppression du compte (`on delete set null`).
+    for (const row of [...state.derogationRequests, ...state.derogationProposals, ...state.derogationMessages]) {
+      for (const key of ["created_by_user_id", "proposed_by_user_id", "author_user_id"]) if (key in row) row[key] = null;
+    }
+    // L'auteur n'existe plus : son adhésion part avec lui (cascade).
+    state.memberships = state.memberships.filter((m) => m.user_id !== "coach-u15");
+    state.roles = state.roles.filter((r) => r.membership_id !== "m-coach15");
+    // Un autre coach de la même équipe.
+    state.memberships.push({ id: "m-coach15-bis", club_id: CLUB_A.id, user_id: "coach-u15-bis", status: "active" });
+    state.roles.push({ membership_id: "m-coach15-bis", role: "coach", scope_team_id: TEAM_U15F });
+    return created.id;
+  }
+
+  it("liste, détail et contexte répondent sans erreur ; le nom reste celui de la colonne conservée", async () => {
+    const id = await requestWithDeletedAuthor();
+    for (const user of ["coord", "admin", "coach-u15-bis"]) {
+      as(user);
+      const list = await request("/derogation-requests");
+      expect(list.status).toBe(200);
+      const body = await json<{ requests: { id: string; requesterDisplayName: string; createdByMe: boolean }[] }>(list);
+      expect(body.requests).toHaveLength(1);
+      expect(body.requests[0]).toMatchObject({ id, requesterDisplayName: "Anis", createdByMe: false });
+
+      const detail = await request(`/derogation-requests/${id}`);
+      expect(detail.status).toBe(200);
+      const d = await json<{ requesterDisplayName: string; createdByMe: boolean; proposals: { proposedByDisplayName: string }[]; messages: { isMine: boolean }[] }>(detail);
+      expect(d).toMatchObject({ requesterDisplayName: "Anis", createdByMe: false });
+      expect(d.proposals.map((p) => p.proposedByDisplayName)).toEqual(["Anis"]);
+      expect(d.messages.some((m) => m.isMine)).toBe(false);
+
+      expect((await request("/derogation-requests/context")).status).toBe(200);
+    }
+  });
+
+  it("« créé par moi » est faux pour tout le monde : le filtre ne renvoie rien", async () => {
+    await requestWithDeletedAuthor();
+    for (const user of ["coord", "admin", "coach-u15-bis", "coach-u18"]) {
+      as(user);
+      const res = await request("/derogation-requests?createdByMe=true");
+      expect(res.status).toBe(200);
+      expect((await json<{ requests: unknown[] }>(res)).requests).toEqual([]);
+    }
+  });
+
+  it("un utilisateur sans lien avec la demande ne la voit pas (null n'ouvre aucun droit)", async () => {
+    const id = await requestWithDeletedAuthor();
+    as("coach-u18");
+    expect((await request(`/derogation-requests/${id}`)).status).toBe(404);
+  });
+
+  it("le coordinateur et un coach de l'équipe peuvent continuer la conversation", async () => {
+    const id = await requestWithDeletedAuthor();
+    as("coord");
+    expect((await request(`/derogation-requests/${id}/actions`, { method: "POST", body: { action: "TAKE_IN_CHARGE" } })).status).toBe(200);
+    as("coach-u15-bis");
+    expect((await request(`/derogation-requests/${id}/messages`, { method: "POST", body: { message: "Bien reçu." } })).status).toBe(200);
+  });
+});

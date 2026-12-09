@@ -6,7 +6,7 @@ import { hasAnyRole, type ClubRole } from "../../tenancy/roles.js";
 import { isPersonalLinkExpired } from "../public-tables/token.js";
 import { licencieFromToken } from "../public/personal-token.js";
 import { resolveDeviceSession } from "../device-auth/service.js";
-import { isAccountClubAdmin } from "../device-auth/admin-session.js";
+import { isAccountAdminAnywhere } from "../device-auth/admin-session.js";
 import { logError } from "../../logger.js";
 import { notifyClubOfPendingLink } from "./notify.js";
 
@@ -388,14 +388,16 @@ export async function removeAccountFromClub(db: DbClient, clubId: string, linkId
 
 // ─── Suppression du compte ──────────────────────────────────────────────────
 
+export const ADMIN_ACCOUNT_MESSAGE = "Tu es administrateur d'un club : demande à un autre administrateur de te retirer ce rôle, ou écris à contact@ball-manager.fr.";
+
 /**
  * Suppression du COMPTE (guideline Apple 5.1.1(v)) : l'utilisateur Auth, et
  * en cascade ses liens, invitations acceptées et jetons push. Les fiches
- * sportives restent au club. Un administrateur de club passe par la
- * plateforme (le club ne doit pas se retrouver sans admin par erreur).
+ * sportives restent au club. Un compte `club_admin` actif dans n'importe quel
+ * club est refusé (le club ne doit pas se retrouver sans admin par erreur).
  */
-export async function deleteAccount(db: DbClient, clubId: string, userId: string): Promise<void> {
-  if (await isAccountClubAdmin(db, clubId, userId)) throw forbidden("Compte administrateur du club : demande sa suppression à la plateforme.", "ADMIN_ACCOUNT");
+export async function deleteAccount(db: DbClient, userId: string): Promise<void> {
+  if (await isAccountAdminAnywhere(db, userId)) throw forbidden(ADMIN_ACCOUNT_MESSAGE, "ADMIN_ACCOUNT");
   const { error } = await db.auth.admin.deleteUser(userId);
   if (error) throw new Error(`Suppression du compte échouée : ${error.message}`);
 }

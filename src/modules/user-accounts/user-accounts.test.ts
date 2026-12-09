@@ -729,6 +729,63 @@ describe("suppression du compte et notifications", () => {
     expect(state.deletedAuthUsers).toEqual([]);
   });
 
+  describe("administrateur dans un autre club", () => {
+    const ADMIN_MESSAGE = "Tu es administrateur d'un club : demande à un autre administrateur de te retirer ce rôle, ou écris à contact@ball-manager.fr.";
+
+    beforeEach(() => {
+      for (const id of ["admin-b", "coach-b", "corr-b", "joueur-b"]) users[id] = { email: `${id}@example.test`, emailConfirmed: true };
+      state.memberships.push(
+        { id: "m-admin-b", club_id: CLUB_B.id, user_id: "admin-b", status: "active" },
+        { id: "m-coach-b", club_id: CLUB_B.id, user_id: "coach-b", status: "active" },
+        { id: "m-corr-b", club_id: CLUB_B.id, user_id: "corr-b", status: "active" },
+        { id: "m-joueur-b", club_id: CLUB_B.id, user_id: "joueur-b", status: "active" },
+        // Même compte membre du club A sans rôle admin : le refus vient de l'autre club.
+        { id: "m-admin-b-a", club_id: CLUB_A.id, user_id: "admin-b", status: "active" },
+      );
+      state.roles.push(
+        { membership_id: "m-admin-b", role: "club_admin", scope_team_id: null },
+        { membership_id: "m-coach-b", role: "coach", scope_team_id: null },
+        { membership_id: "m-corr-b", role: "correspondant_club", scope_team_id: null },
+      );
+    });
+
+    it("admin du club B qui supprime depuis le club A : 403 ADMIN_ACCOUNT, message actionnable, rien n'est supprimé", async () => {
+      const res = await account("", { method: "DELETE", as: "admin-b" });
+      expect(res.status).toBe(403);
+      const body = await json<{ error: { code: string; message: string } }>(res);
+      expect(body.error.code).toBe("ADMIN_ACCOUNT");
+      expect(body.error.message).toBe(ADMIN_MESSAGE);
+      expect(state.deletedAuthUsers).toEqual([]);
+      expect(state.memberships.some((m) => m.id === "m-admin-b" && m.club_id === CLUB_B.id)).toBe(true);
+    });
+
+    it("admin du club courant : toujours 403 ADMIN_ACCOUNT, avec le même message", async () => {
+      const res = await account("", { method: "DELETE", as: "admin" });
+      expect(res.status).toBe(403);
+      const body = await json<{ error: { code: string; message: string } }>(res);
+      expect(body.error).toMatchObject({ code: "ADMIN_ACCOUNT", message: ADMIN_MESSAGE });
+      expect(state.deletedAuthUsers).toEqual([]);
+    });
+
+    it("un rôle admin dans un club où l'adhésion n'est plus active ne bloque pas", async () => {
+      state.memberships = state.memberships.map((m) => (m.id === "m-admin-b" ? { ...m, status: "suspended" } : m));
+      expect((await account("", { method: "DELETE", as: "admin-b" })).status).toBe(204);
+      expect(state.deletedAuthUsers).toEqual(["admin-b"]);
+    });
+
+    it.each(["coach-b", "corr-b", "joueur-b"])("%s (multi-clubs, sans rôle admin) : 204", async (id) => {
+      state.memberships.push({ id: `m-${id}-a`, club_id: CLUB_A.id, user_id: id, status: "active" });
+      expect((await account("", { method: "DELETE", as: id })).status).toBe(204);
+      expect(state.deletedAuthUsers).toEqual([id]);
+    });
+
+    it("auteur de dérogation sans rôle admin : 204 (la clé étrangère `set null` est vérifiée en SQL : supabase/tests/derogation_author_delete.sql)", async () => {
+      state.derogationRequests.push({ id: "der-1", club_id: CLUB_A.id, created_by_user_id: "coach-b", requester_display_name: "Coach Fake" });
+      expect((await account("", { method: "DELETE", as: "coach-b" })).status).toBe(204);
+      expect(state.deletedAuthUsers).toEqual(["coach-b"]);
+    });
+  });
+
   it("un jeton push d'un lien EN ATTENTE ne reçoit rien", async () => {
     state.accountLinks.push({ id: "l-pending", club_id: CLUB_A.id, user_id: "pere", licencie_id: LINA, status: "pending", source: "request" });
     await account("/push-token", { method: "PUT", as: "pere", body: { token: "b".repeat(64), environment: "production" } });
