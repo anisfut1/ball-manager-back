@@ -59,12 +59,30 @@ export function setPushSenderFactoryForTests(factory: () => PushSender | null): 
 
 // ─── Jetons d'appareil ──────────────────────────────────────────────────────
 
-export const APNS_TOKEN = /^[0-9a-f]{64,200}$/i;
+export type PushPlatform = "ios" | "android";
+
+interface PushTokenInput {
+  token: string;
+  platform?: PushPlatform;
+  /** Environnement APNs : obligatoire pour iOS (contrat), sans objet pour Android. */
+  environment?: PushEnvironment;
+  appVersion?: string | null;
+}
+
+/** Un jeton APNs (hexadécimal) est rangé en minuscules ; un jeton FCM est sensible à la casse. */
+const storedToken = (platform: PushPlatform, token: string) => (platform === "android" ? token : token.toLowerCase());
+
+const registeredFields = ({ token, platform = "ios", environment = "production", appVersion }: PushTokenInput) => ({
+  token: storedToken(platform, token),
+  platform,
+  environment: platform === "android" ? ("production" as const) : environment,
+  app_version: appVersion?.slice(0, 32) ?? null,
+});
 
 export async function registerPushToken(
   db: DbClient,
   session: { id: string; clubId: string },
-  input: { token: string; environment: PushEnvironment; appVersion?: string | null },
+  input: PushTokenInput,
   now: Date = new Date(),
 ): Promise<void> {
   const at = now.toISOString();
@@ -72,10 +90,7 @@ export async function registerPushToken(
     {
       session_id: session.id,
       club_id: session.clubId,
-      token: input.token.toLowerCase(),
-      platform: "ios",
-      environment: input.environment,
-      app_version: input.appVersion?.slice(0, 32) ?? null,
+      ...registeredFields(input),
       last_seen_at: at,
       revoked_at: null,
       revoked_reason: null,
@@ -100,7 +115,7 @@ async function revokeTokenEverywhere(db: DbClient, token: string, reason: string
 export async function registerAccountPushToken(
   db: DbClient,
   account: { userId: string; clubId: string; sessionId: string | null },
-  input: { token: string; environment: PushEnvironment; appVersion?: string | null },
+  input: PushTokenInput,
   now: Date = new Date(),
 ): Promise<void> {
   const at = now.toISOString();
@@ -110,10 +125,7 @@ export async function registerAccountPushToken(
       club_id: account.clubId,
       // Toujours écrite : un ré-enregistrement rattache le jeton à la session courante.
       auth_session_id: account.sessionId,
-      token: input.token.toLowerCase(),
-      platform: "ios",
-      environment: input.environment,
-      app_version: input.appVersion?.slice(0, 32) ?? null,
+      ...registeredFields(input),
       last_seen_at: at,
       revoked_at: null,
       revoked_reason: null,
@@ -122,9 +134,9 @@ export async function registerAccountPushToken(
   );
 }
 
-/** Déconnexion d'un iPhone : son jeton seulement (les autres appareils du compte continuent de recevoir). */
-export async function removeAccountPushToken(db: DbClient, account: { userId: string; clubId: string }, token: string, now: Date = new Date()): Promise<void> {
-  await db.from("account_push_tokens").update({ revoked_at: now.toISOString(), revoked_reason: "user" }).eq("user_id", account.userId).eq("club_id", account.clubId).eq("token", token.toLowerCase()).is("revoked_at", null);
+/** Déconnexion d'un appareil : son jeton seulement (les autres appareils du compte continuent de recevoir). */
+export async function removeAccountPushToken(db: DbClient, account: { userId: string; clubId: string }, token: string, platform: PushPlatform = "ios", now: Date = new Date()): Promise<void> {
+  await db.from("account_push_tokens").update({ revoked_at: now.toISOString(), revoked_reason: "user" }).eq("user_id", account.userId).eq("club_id", account.clubId).eq("token", storedToken(platform, token)).is("revoked_at", null);
 }
 
 export interface PushTarget {
@@ -193,8 +205,8 @@ export async function sendTestPush(db: DbClient, session: { id: string; clubId: 
 }
 
 /** Même test pour un compte : uniquement vers le jeton de CET iPhone, s'il appartient bien au compte. */
-export async function sendAccountTestPush(db: DbClient, account: { userId: string; clubId: string }, token: string, now: Date = new Date()): Promise<{ status: PushTestStatus; reason: string | null }> {
-  const { data: row } = await db.from("account_push_tokens").select("token, environment").eq("user_id", account.userId).eq("club_id", account.clubId).eq("token", token.toLowerCase()).is("revoked_at", null).maybeSingle();
+export async function sendAccountTestPush(db: DbClient, account: { userId: string; clubId: string }, token: string, platform: PushPlatform = "ios", now: Date = new Date()): Promise<{ status: PushTestStatus; reason: string | null }> {
+  const { data: row } = await db.from("account_push_tokens").select("token, environment").eq("user_id", account.userId).eq("club_id", account.clubId).eq("token", storedToken(platform, token)).is("revoked_at", null).maybeSingle();
   return sendTestPushTo(db, account.clubId, row as PushTarget | null, now);
 }
 

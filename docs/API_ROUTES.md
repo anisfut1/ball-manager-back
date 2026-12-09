@@ -297,7 +297,7 @@ Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits v
 | DELETE | `/v1/public/clubs/:clubSlug/auth/session/people/:licencieId` | Compte connecté | Personne retirée de l'appareil |
 | POST | `/v1/public/clubs/:clubSlug/auth/session/push-test` | Compte connecté | Notification de test vers cet iPhone seulement (sent / not_configured / no_token / failed) |
 | DELETE | `/v1/public/clubs/:clubSlug/auth/session/push-token` | Compte connecté | Plus de notifications de ce club sur cet appareil |
-| PUT | `/v1/public/clubs/:clubSlug/auth/session/push-token` | Compte connecté | Jeton APNs enregistré pour cette session |
+| PUT | `/v1/public/clubs/:clubSlug/auth/session/push-token` | Compte connecté | Jeton push enregistré pour cette session |
 | POST | `/v1/public/clubs/:clubSlug/auth/token` | Public (lien perso si action) | Liens personnels pour la session web (web, lien de connexion) |
 
 ## Public — club

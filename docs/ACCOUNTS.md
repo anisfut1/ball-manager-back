@@ -68,7 +68,7 @@ donne aucun dans un autre.
 
 ## Notifications
 
-`PUT …/account/push-token` enregistre le jeton APNs de l'iPhone pour le
+`PUT …/account/push-token` enregistre le jeton push de l'appareil (`platform` : `ios` par défaut, ou `android`) pour le
 compte. À l'envoi, les destinataires (des licenciés) sont résolus vers tous
 les comptes qui les suivent avec un lien actif : le père et la mère reçoivent
 la convocation.

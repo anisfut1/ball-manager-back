@@ -120,7 +120,7 @@ deviceAuthRouter.delete("/session/people/:licencieId", async (c) => {
 });
 
 /**
- * PUT …/auth/session/push-token — jeton APNs de cet iPhone, demandé APRÈS la
+ * PUT …/auth/session/push-token — jeton push de cet appareil, demandé APRÈS la
  * connexion et l'explication (jamais au lancement). Un jeton par session :
  * la déconnexion ou la réinitialisation du lien coupe aussi les notifications.
  */

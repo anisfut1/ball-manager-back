@@ -34,7 +34,7 @@ Pour l'accueil (« À faire ») et le planning, l'app envoie `tokens: ["as:<lice
 | `DELETE /me` | **Suppression de l'accès** de toutes les personnes de cette session (voir « Suppression de l'accès »). `204`. |
 | `POST /session/people` `{ tokens }` | Ajouter un enfant (son lien le prouve). |
 | `DELETE /session/people/{licencieId}` | Retirer une personne de l'appareil. |
-| `PUT /session/push-token` `{ token, environment, appVersion? }` | Jeton APNs de cet iPhone pour cette session (voir `ball-manager-web/docs/IOS_PUSH.md`). |
+| `PUT /session/push-token` `{ token, platform?, environment?, appVersion? }` | Jeton push de cet appareil pour cette session. `platform` : `ios` (défaut, jeton APNs, `environment` obligatoire) ou `android` (jeton FCM, `environment` ignoré). Voir `docs/PUSH.md`. |
 | `DELETE /session/push-token` | Plus de notifications de ce club sur cet appareil. |
 | `POST /codes` `{ tokens, codeChallenge, codeChallengeMethod: "S256", redirectPath? }` | Page web `/public/{slug}/auth/app`, déjà identifiée : code de **5 min**, **usage unique**, lié au PKCE de l'app. |
 | `POST /token` `{ code, codeVerifier?, platform }` | Échange d'un code. `ios` → session d'appareil ; `web` (lien de connexion par email) → liens personnels pour `bm_session`. |
