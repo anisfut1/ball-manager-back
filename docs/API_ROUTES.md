@@ -1,7 +1,7 @@
 # Inventaire des routes de l'API
 
 > Fichier **généré** par `npm run docs:routes` (ops/docs/generate-routes-doc.ts) — ne pas modifier à la main.
-> 224 routes montées dans le code, 216 décrites dans le contrat OpenAPI (`/openapi.json`, `/docs`).
+> 225 routes montées dans le code, 217 décrites dans le contrat OpenAPI (`/openapi.json`, `/docs`).
 
 Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits vérifiés par club ; **Public** = sans compte ; **Public (lien perso si action)** = lecture libre, écriture avec le jeton du lien personnel ; **Secret cron** = `CRON_SECRET`.
 
@@ -11,9 +11,10 @@ Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits v
 |---|---|---|---|
 | GET | `/v1/clubs/:clubId/account-links` | Compte connecté | Comptes liés aux licenciés du club |
 | DELETE | `/v1/clubs/:clubId/account-links/:linkId` | Compte connecté | Rattachement retiré (bloqué) |
-| POST | `/v1/clubs/:clubId/account-links/:linkId/accept` | Compte connecté | Rattachement accepté |
-| POST | `/v1/clubs/:clubId/account-links/:linkId/refuse` | Compte connecté | Rattachement refusé |
+| POST | `/v1/clubs/:clubId/account-links/:linkId/accept` | Compte connecté | Rattachement validé (source admin) ; 403 STAFF_LINK_REQUIRES_ADMIN (fiche staff, hors club_admin) ou SELF_DECISION ; 409 LINK_NOT_PENDING |
+| POST | `/v1/clubs/:clubId/account-links/:linkId/refuse` | Compte connecté | Demande refusée, définitivement sans preuve forte ; 403 STAFF_LINK_REQUIRES_ADMIN ; 409 LINK_NOT_PENDING |
 | POST | `/v1/clubs/:clubId/account-links/:linkId/remove-account` | Compte connecté | Compte retiré du club (supprimé s'il ne suit plus personne ailleurs) |
+| GET | `/v1/clubs/:clubId/account-links/queue` | Compte connecté | File « à valider » : demandes en attente et liens sans preuve à vérifier (fiches staff réservées au club_admin) |
 
 ## Club — capabilities
 

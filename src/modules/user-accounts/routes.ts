@@ -22,7 +22,7 @@ import {
   type AccountDto,
 } from "../../contracts/accounts.js";
 import { acceptInvite, accountPeople, createInvite, decideLink, deleteAccount, deleteClubLink,
-  removeAccountFromClub, linkFromDeviceSession, listClubLinks, removeLink, requestLink } from "./service.js";
+  removeAccountFromClub, linkFromDeviceSession, listClubLinks, listReviewQueue, removeLink, requestLink } from "./service.js";
 
 /**
  * `/v1/public/clubs/{clubSlug}/account/…` — le compte connecté
@@ -160,13 +160,19 @@ accountLinksAdminRouter.get("/", async (c) => {
   return c.json({ links }, 200, NO_STORE);
 });
 
+/** File « à valider » : demandes en attente et liens sans preuve à vérifier (fiches staff : club_admin seulement). */
+accountLinksAdminRouter.get("/queue", async (c) => {
+  const items = await listReviewQueue(createServiceSupabaseClient(), c.get("club").club.id, c.get("club").roles);
+  return c.json({ items }, 200, NO_STORE);
+});
+
 accountLinksAdminRouter.post("/:linkId/accept", async (c) => {
-  await decideLink(createServiceSupabaseClient(), c.get("club").club.id, c.req.param("linkId"), "active", c.get("user").id);
+  await decideLink(createServiceSupabaseClient(), c.get("club").club.id, c.req.param("linkId"), "active", { id: c.get("user").id, roles: c.get("club").roles });
   return c.body(null, 204);
 });
 
 accountLinksAdminRouter.post("/:linkId/refuse", async (c) => {
-  await decideLink(createServiceSupabaseClient(), c.get("club").club.id, c.req.param("linkId"), "refused", c.get("user").id);
+  await decideLink(createServiceSupabaseClient(), c.get("club").club.id, c.req.param("linkId"), "refused", { id: c.get("user").id, roles: c.get("club").roles });
   return c.body(null, 204);
 });
 

@@ -81,6 +81,28 @@ export const AdminAccountLinkDtoSchema = z
   })
   .openapi("AdminAccountLinkDto");
 
+/**
+ * File « à valider » du club : demandes sans preuve (`pending`) et liens `request`
+ * encore actifs « à vérifier ». Jamais de date de naissance, téléphone ni e-mail de la fiche.
+ */
+export const AccountLinkQueueItemDtoSchema = z
+  .object({
+    id: z.string(),
+    licencieId: z.string(),
+    firstName: z.string(),
+    lastName: z.string(),
+    /** E-mail du COMPTE demandeur (pas celui de la fiche). */
+    requesterEmail: z.string().nullable(),
+    status: z.enum(["pending", "active"]),
+    source: z.literal("request"),
+    isStaff: z.boolean(),
+    createdAt: z.string(),
+    /** Toujours vrai pour l'appelant : les fiches staff sont masquées au `correspondant_club`. */
+    canDecide: z.boolean(),
+  })
+  .openapi("AccountLinkQueueItemDto");
+export const AccountLinkQueueDtoSchema = z.object({ items: z.array(AccountLinkQueueItemDtoSchema) }).openapi("AccountLinkQueueDto");
+
 export const AdminAccountLinkListDtoSchema = z.object({ links: z.array(AdminAccountLinkDtoSchema) }).openapi("AdminAccountLinkListDto");
 export const RemoveAccountFromClubResultDtoSchema = z.object({ accountDeleted: z.boolean() }).openapi("RemoveAccountFromClubResultDto");
 

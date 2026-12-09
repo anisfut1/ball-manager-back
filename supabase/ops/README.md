@@ -5,6 +5,7 @@ Lancés À LA MAIN avec `psql`, jamais par `supabase db push`. Chacun a un aper�
 | Script | Effet |
 |---|---|
 | `backfill-email-match.sql` | liens `request` actifs vers une fiche staff, e-mail du compte vérifié = e-mail de la fiche → `email_match` |
+| `backfill-email-match-all.sql` | liens `request` actifs vers une fiche NON staff, e-mail du compte vérifié = e-mail de la fiche → `email_match` |
 | `backfill-club-validated.sql` | liens listés à la main (validés par le club) → `admin` |
 
 ```bash
