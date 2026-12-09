@@ -284,6 +284,12 @@ export interface FakeClubSupabaseState {
   fbiDerogationChecks: FakeFbiDerogationCheckRow[];
   fbiJobs: FakeFbiJobRow[];
   tableAssignments: FakeTableAssignmentRow[];
+  /** Détail d'un match : vides par défaut (jointures non testées en profondeur), remplissables pour tester l'exposition publique. */
+  matchParticipants: FakeRow[];
+  playerMatchStats: FakeRow[];
+  matchCoaches: FakeRow[];
+  matchOfficials: FakeRow[];
+  matchTableOfficials: FakeRow[];
   refereeOverrides: FakeRefereeOverrideRow[];
   publicTokens: FakePublicTokenRow[];
   engagements: FakeEngagementRow[];
@@ -355,6 +361,11 @@ export function makeFakeClubSupabaseState(overrides: Partial<FakeClubSupabaseSta
     fbiDerogationChecks: [],
     fbiJobs: [],
     tableAssignments: [],
+    matchParticipants: [],
+    playerMatchStats: [],
+    matchCoaches: [],
+    matchOfficials: [],
+    matchTableOfficials: [],
     refereeOverrides: [],
     publicTokens: [],
     engagements: [],
@@ -984,18 +995,18 @@ export function buildFakeClubSupabase(state: FakeClubSupabaseState): any {
   // pour la même raison, voir son propre fichier de test) : seule la
   // logique de permission (admin/self/aucun) est couverte au niveau route,
   // la jointure elle-même est vérifiée manuellement contre la vraie base.
-  const matchParticipantsTable = { select: (_cols?: string) => queryable<never>([]) };
+  const matchParticipantsTable = { select: (_cols?: string) => queryable(state.matchParticipants) };
   // `queryable([])` plutôt qu'un stub sur-mesure : couvre à la fois
   // `.in("participant_id", ids)` (fiche joueur, modules/licencies/routes.ts)
   // ET `.eq("match_id", ...).eq("club_id", ...)` (détail d'un match,
   // modules/matches/shared.ts) — toujours vide dans les deux cas (même
   // raison que `matchParticipantsTable` ci-dessus).
-  const playerMatchStatsTable = { select: (_cols?: string) => queryable<never>([]) };
+  const playerMatchStatsTable = { select: (_cols?: string) => queryable(state.playerMatchStats) };
   // Mêmes stubs "toujours vides" que ci-dessus, même raison (jointures du
   // détail d'un match non unit-testées en profondeur).
-  const matchCoachesTable = { select: (_cols?: string) => queryable<never>([]) };
-  const matchOfficialsTable = { select: (_cols?: string) => queryable<never>([]) };
-  const matchTableOfficialsTable = { select: (_cols?: string) => queryable<never>([]) };
+  const matchCoachesTable = { select: (_cols?: string) => queryable(state.matchCoaches) };
+  const matchOfficialsTable = { select: (_cols?: string) => queryable(state.matchOfficials) };
+  const matchTableOfficialsTable = { select: (_cols?: string) => queryable(state.matchTableOfficials) };
 
   let matchDocumentCounter = 0;
   const matchDocumentsTable = {

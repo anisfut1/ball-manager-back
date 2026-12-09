@@ -735,7 +735,7 @@ describe("Coordinateur — retour du club, 2026-10-02 : mêmes droits qu'un admi
 });
 
 describe("GET /v1/public/clubs/:clubSlug/table-leaderboard — visible de tous", () => {
-  it("sans jeton, uniquement ce club, avec la photo", async () => {
+  it("pour un membre du club : uniquement ce club, avec la photo (l'anonyme a la version réduite, voir public/exposure.test.ts)", async () => {
     const past = { ...TARGET_MATCH, id: "match-past", match_datetime: new Date(Date.now() - 86_400_000).toISOString() };
     state.matches = [past, { ...past, id: "match-b", club_id: CLUB_B.id }];
     state.licencies = [{ ...THOMAS, photo_url: "https://example.test/t.webp" }, { ...LEA }];
@@ -744,7 +744,8 @@ describe("GET /v1/public/clubs/:clubSlug/table-leaderboard — visible de tous",
       { id: "t2", club_id: CLUB_B.id, match_id: "match-b", licencie_id: LEA.id, role: "SCORER", created_by: null },
     ];
 
-    const res = await request("/table-leaderboard");
+    const member = await claim(LEA.id, "lea@example.test");
+    const res = await request("/table-leaderboard", { headers: { "x-personal-link-token": member } });
 
     expect(res.status).toBe(200);
     const body = await res.json();

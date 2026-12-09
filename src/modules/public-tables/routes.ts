@@ -10,6 +10,8 @@ import {
 } from "../../contracts/public-tables.js";
 import { assignTableRole, buildTableSuggestions, loadHomeMatchOrThrow, loadTableAssignmentsList, removeTableRole, setRefereeNotNeeded } from "../tables/shared.js";
 import { loadTableLeaderboard } from "../tables/leaderboard.js";
+import { isClubViewer, loadAdultIds } from "../public/viewer.js";
+import { opaqueId, reduceIdentity } from "../public/reduce.js";
 import { checkQuery, searchRoster } from "./name-search.js";
 import { clientIp, hitRateLimit } from "../../security/rate-limit.js";
 import { buildAccessRequestEmail, buildClaimRequestEmail } from "../../email/account-emails.js";
@@ -547,7 +549,27 @@ publicTablesRouter.post("/matches/:matchId/derogation/create", async (c) => {
 
 /** GET /v1/public/clubs/:clubSlug/table-leaderboard — classement de la saison, visible de tous (aucun jeton, retour du club 2026-10-08). */
 publicTablesRouter.get("/table-leaderboard", async (c) => {
-  return c.json(await loadTableLeaderboard(c.get("supabase"), c.get("publicClub").id));
+  const db = c.get("supabase");
+  const club = c.get("publicClub");
+  const [board, viewer] = await Promise.all([loadTableLeaderboard(db, club.id), isClubViewer(c.req, db, club.id)]);
+  if (viewer) return c.json(board);
+
+  // Anonyme : prénom + initiale, sans photo (rangs et totaux inchangés : réduction après le classement).
+  const adults = await loadAdultIds(db, club.id, board.entries.map((e) => e.licencie.id), club.timezone);
+  return c.json({
+    ...board,
+    entries: board.entries.map((e) => ({
+      ...e,
+      licencie: {
+        // TRANSITOIRE : `id` est non nullable dans le contrat publié (app 1.0.4 / 1.0.5). Un mineur (ou âge inconnu)
+        // reçoit un UUID aléatoire, différent à chaque requête, qui ne mène à aucune fiche (404). Passer à `null`
+        // quand l'app 1.0.6 et le web seront déployés.
+        id: adults.has(e.licencie.id) ? e.licencie.id : opaqueId(),
+        ...reduceIdentity(e.licencie.firstName, e.licencie.lastName),
+        photoUrl: null,
+      },
+    })),
+  });
 });
 
 /** GET /v1/public/clubs/:clubSlug/table-assignments?token=&from=&to= — même contenu que la vue admin, `me` en plus. */
