@@ -11,10 +11,10 @@ import { isAccountClubAdmin } from "../device-auth/admin-session.js";
  * Comptes utilisateurs de l'espace licencié (docs/ACCOUNTS.md).
  *
  * Un compte suit un ou plusieurs licenciés via `account_licencie_links`. Le
- * rattachement est ACTIF tout de suite (choix du club : pas de validation
- * préalable). Le club garde la main après coup : il retire un rattachement
- * (statut `refused`, qui bloque une nouvelle demande) ou retire le compte
- * entier du club. `pending` n'est plus produit mais reste lu.
+ * rattachement est ACTIF tout de suite avec une preuve forte ; sans preuve
+ * (`source: "request"`) il est `pending` et le club le valide ou le refuse. Le
+ * club peut aussi retirer un rattachement (statut `refused`, qui bloque une
+ * nouvelle demande sans preuve) ou retirer le compte entier du club.
  */
 
 export type LinkStatus = "active" | "pending" | "refused";
@@ -138,8 +138,8 @@ async function assertLicencieInClub(db: DbClient, clubId: string, licencieId: st
 
 /**
  * « C'est moi / c'est mon enfant » après la recherche du nom : actif tout de
- * suite. La source garde la trace de la preuve éventuelle (lien personnel,
- * adresse VÉRIFIÉE connue sur la fiche) pour l'écran du club.
+ * suite avec une preuve forte (lien personnel, adresse VÉRIFIÉE connue sur la
+ * fiche) ; sinon `pending` jusqu'à la décision du club.
  */
 export async function requestLink(
   db: DbClient,
@@ -161,13 +161,9 @@ export async function requestLink(
   if (email && user.emailConfirmed && (await knownEmails(db, clubId, input.licencieId, now)).has(email)) {
     return upsertLink(db, { clubId, userId: user.id, licencieId: input.licencieId, status: "active", source: "email_match" }, now);
   }
-  // Sans preuve : jamais vers une fiche staff (un lien actif ou retiré existant garde son traitement habituel).
-  const { data: existing } = await db.from("account_licencie_links").select("status").eq("user_id", user.id).eq("licencie_id", input.licencieId).maybeSingle();
-  const existingStatus = (existing as { status: LinkStatus } | null)?.status;
-  if (existingStatus !== "active" && existingStatus !== "refused" && (await isStaffLicencie(db, clubId, input.licencieId))) {
-    throw forbidden("Cette fiche donne des droits de gestion : le club doit valider le rattachement. Contacte le club.", "LINK_REQUIRES_CLUB_VALIDATION");
-  }
-  return upsertLink(db, { clubId, userId: user.id, licencieId: input.licencieId, status: "active", source: "request" }, now);
+  // Sans preuve : demande EN ATTENTE, aucun accès tant que le club n'a pas validé (fiche staff ou non).
+  // Un lien déjà actif (ancien lien `request`) reste actif ; un lien retiré par le club reste refusé.
+  return upsertLink(db, { clubId, userId: user.id, licencieId: input.licencieId, status: "pending", source: "request" }, now);
 }
 
 /** Reprise d'une session d'appareil existante (app iOS d'avant les comptes) : toutes ses personnes deviennent actives sur le compte. */
