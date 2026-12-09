@@ -1,7 +1,8 @@
 import type { DbClient } from "../../db/client.js";
 import { logError, logInfo } from "../../logger.js";
 import { isPersonalLinkExpired } from "../public-tables/token.js";
-import { apnsConfig, createApnsSender, type PushEnvironment, type PushSender } from "./apns.js";
+import { apnsConfig, createApnsSender, type PushEnvironment, type PushResult, type PushSender } from "./apns.js";
+import { defaultFcmSender } from "./fcm.js";
 
 /**
  * Notifications push : jetons d'appareil, file d'envoi (`notification_outbox`)
@@ -45,7 +46,7 @@ export const OUTBOX_MAX_ATTEMPTS = 5;
 export const OUTBOX_EXPIRY_MS = 24 * 3_600_000;
 const SENDING_LEASE_MS = 10 * 60_000;
 
-// ─── Expéditeur (remplaçable en test) ───────────────────────────────────────
+// ─── Expéditeurs (remplaçables en test) ─────────────────────────────────────
 
 let senderFactory: () => PushSender | null = () => {
   const config = apnsConfig();
@@ -55,6 +56,35 @@ let senderFactory: () => PushSender | null = () => {
 /** Réservé aux tests : expéditeur simulé (ou `null` = push désactivé). */
 export function setPushSenderFactoryForTests(factory: () => PushSender | null): void {
   senderFactory = factory;
+}
+
+let fcmSenderFactory: () => PushSender | null = defaultFcmSender;
+
+/** Réservé aux tests : expéditeur Android simulé (ou `null` = FCM non configuré). */
+export function setFcmSenderFactoryForTests(factory: () => PushSender | null): void {
+  fcmSenderFactory = factory;
+}
+
+/** Un expéditeur par service ; chacun est absent quand son service n'est pas configuré. */
+interface Senders {
+  ios: PushSender | null;
+  android: PushSender | null;
+  close(): void;
+}
+
+/** `null` si aucun service n'est configuré : push désactivé. */
+function openSenders(): Senders | null {
+  const ios = senderFactory();
+  const android = fcmSenderFactory();
+  if (!ios && !android) return null;
+  return {
+    ios,
+    android,
+    close() {
+      ios?.close();
+      android?.close();
+    },
+  };
 }
 
 // ─── Jetons d'appareil ──────────────────────────────────────────────────────
@@ -103,7 +133,7 @@ export async function removePushToken(db: DbClient, sessionId: string, reason = 
   await db.from("device_push_tokens").update({ revoked_at: now.toISOString(), revoked_reason: reason }).eq("session_id", sessionId).is("revoked_at", null);
 }
 
-/** Jeton refusé définitivement par APNs (app supprimée…) : retiré des sessions comme des comptes. */
+/** Jeton refusé définitivement par APNs ou FCM (app supprimée…) : retiré des sessions comme des comptes. */
 async function revokeTokenEverywhere(db: DbClient, token: string, reason: string, now: Date): Promise<void> {
   const update = { revoked_at: now.toISOString(), revoked_reason: reason.slice(0, 64) };
   await db.from("device_push_tokens").update(update).eq("token", token).is("revoked_at", null);
@@ -146,10 +176,10 @@ export interface PushTarget {
 }
 
 /**
- * Jetons Android : pas encore d'envoi FCM. Ils ne doivent JAMAIS partir vers
- * APNs, qui les refuserait (`BadDeviceToken`) et les ferait révoquer. On écarte
- * `android` (au lieu de n'accepter que `ios`) pour qu'une plateforme non lue ne
- * coupe pas les iPhone.
+ * Les jetons Android ne doivent JAMAIS partir vers APNs, qui les refuserait
+ * (`BadDeviceToken`) et les ferait révoquer : ils vont vers FCM, ou sont
+ * écartés. On isole `android` (au lieu de n'accepter que `ios`) pour qu'une
+ * plateforme non lue ne coupe pas les iPhone.
  */
 const isAndroid = (target: PushTarget) => target.platform === "android";
 
@@ -285,15 +315,15 @@ function queueOnly(): boolean {
  * Met une notification en file puis tente l'envoi tout de suite (le cron
  * `/internal/cron/push` reprend ce qui a échoué). Ne fait JAMAIS échouer
  * l'action qui l'appelle (convocation, annulation…) : erreurs journalisées.
- * Push non configuré (pas de clé APNs) : rien n'est écrit, sauf en mode
+ * Push non configuré (ni clé APNs ni FCM) : rien n'est écrit, sauf en mode
  * « file seulement » (worker local), où l'envoi est laissé à Vercel.
  */
 export async function notify(db: DbClient, input: NotificationInput): Promise<void> {
   try {
     const ids = [...new Set(input.licencieIds)];
     if (ids.length === 0) return;
-    const sender = queueOnly() ? null : senderFactory();
-    if (!sender && !queueOnly()) return;
+    const senders = queueOnly() ? null : openSenders();
+    if (!senders && !queueOnly()) return;
     try {
       const { data: club } = await db.from("clubs").select("id, slug").eq("id", input.clubId).maybeSingle();
       if (!club) return;
@@ -304,12 +334,12 @@ export async function notify(db: DbClient, input: NotificationInput): Promise<vo
           { onConflict: "dedupe_key", ignoreDuplicates: true },
         )
         .select(OUTBOX_COLUMNS);
-      if (!sender) return;
+      if (!senders) return;
       for (const row of (data ?? []) as OutboxRow[]) {
-        if (row.status === "pending" && row.attempts === 0) await deliver(db, sender, row);
+        if (row.status === "pending" && row.attempts === 0) await deliver(db, senders, row);
       }
     } finally {
-      sender?.close();
+      senders?.close();
     }
   } catch (error) {
     logError("Notification push non mise en file", error);
@@ -327,13 +357,16 @@ async function claim(db: DbClient, row: OutboxRow, now: Date): Promise<boolean> 
   return Boolean(data);
 }
 
+/** Envois Android simultanés : un appel FCM peut prendre 10 s. */
+const ANDROID_BATCH = 10;
+
 /**
  * Envoie UNE notification (après l'avoir réservée : jamais deux envois
  * concurrents). Au moins un appareil atteint => envoyée (pas de renvoi, qui
  * doublerait chez les autres). Aucun atteint pour une raison passagère =>
  * nouvel essai plus tard (1, 2, 4, 8 min), jusqu'à 5 essais.
  */
-async function deliver(db: DbClient, sender: PushSender, row: OutboxRow, now: Date = new Date()): Promise<"sent" | "retry" | "failed" | "skipped"> {
+async function deliver(db: DbClient, senders: Senders, row: OutboxRow, now: Date = new Date()): Promise<"sent" | "retry" | "failed" | "skipped"> {
   if (!(await claim(db, row, now))) return "skipped";
   let targets: PushTarget[] = [];
   let delivered = 0;
@@ -345,17 +378,35 @@ async function deliver(db: DbClient, sender: PushSender, row: OutboxRow, now: Da
     logError("Destinataires push illisibles", error);
     transient = "Destinataires illisibles";
   }
-  const android = targets.filter(isAndroid).length;
-  if (android > 0) logInfo("Cibles Android ignorées : envoi FCM pas encore disponible", { notification: row.id, devices: android });
-  for (const target of targets.filter((t) => !isAndroid(t))) {
-    const result = await sender.send(target.token, target.environment, { title: row.title, body: row.body, path: row.path, threadId: row.kind, collapseId: row.dedupe_key });
+  const ios = targets.filter((t) => !isAndroid(t));
+  const android = targets.filter(isAndroid);
+  if (!senders.ios && ios.length > 0) logInfo("Cibles iOS ignorées : APNs non configuré", { notification: row.id, devices: ios.length });
+  if (!senders.android && android.length > 0) logInfo("Cibles Android ignorées : FCM non configuré", { notification: row.id, devices: android.length });
+
+  const message = { title: row.title, body: row.body, path: row.path, threadId: row.kind, collapseId: row.dedupe_key };
+  /** Refus sans nouvel essai : seulement gardé pour le diagnostic. */
+  let rejected: string | null = null;
+  const settle = async (target: PushTarget, result: PushResult) => {
     if (result.ok) delivered += 1;
     else if (result.permanent) await revokeTokenEverywhere(db, target.token, result.reason, now);
+    else if (result.retry === false) rejected = result.reason.slice(0, 200);
     else transient = result.reason.slice(0, 200);
+  };
+  // iOS d'abord, un par un ; Android ensuite : une lenteur FCM ne retarde aucun iPhone.
+  if (senders.ios) {
+    for (const target of ios) await settle(target, await senders.ios.send(target.token, target.environment, message));
+  }
+  const fcm = senders.android;
+  if (fcm) {
+    for (let from = 0; from < android.length; from += ANDROID_BATCH) {
+      const batch = android.slice(from, from + ANDROID_BATCH);
+      const results = await Promise.all(batch.map(async (target) => ({ target, result: await fcm.send(target.token, target.environment, message) })));
+      for (const { target, result } of results) await settle(target, result);
+    }
   }
   const attempts = row.attempts + 1;
   if (delivered > 0 || !transient) {
-    await db.from("notification_outbox").update({ status: "sent", attempts, devices_sent: delivered, sent_at: now.toISOString(), last_error: transient }).eq("id", row.id);
+    await db.from("notification_outbox").update({ status: "sent", attempts, devices_sent: delivered, sent_at: now.toISOString(), last_error: transient ?? rejected }).eq("id", row.id);
     return "sent";
   }
   if (attempts >= OUTBOX_MAX_ATTEMPTS) {
@@ -372,8 +423,8 @@ async function deliver(db: DbClient, sender: PushSender, row: OutboxRow, now: Da
 /** `/internal/cron/push` : reprend les envois dus, libère les réservations abandonnées, expire les trop anciens. */
 export async function processOutbox(db: DbClient, options: { now?: Date; limit?: number } = {}) {
   const now = options.now ?? new Date();
-  const sender = senderFactory();
-  if (!sender) return { enabled: false, sent: 0, retried: 0, failed: 0, expired: 0 };
+  const senders = openSenders();
+  if (!senders) return { enabled: false, sent: 0, retried: 0, failed: 0, expired: 0 };
   const counts = { enabled: true, sent: 0, retried: 0, failed: 0, expired: 0 };
   try {
     // Réservation abandonnée (fonction interrompue) : remise en file.
@@ -386,13 +437,13 @@ export async function processOutbox(db: DbClient, options: { now?: Date; limit?:
         counts.expired += 1;
         continue;
       }
-      const outcome = await deliver(db, sender, row, now);
+      const outcome = await deliver(db, senders, row, now);
       if (outcome === "sent") counts.sent += 1;
       else if (outcome === "retry") counts.retried += 1;
       else if (outcome === "failed") counts.failed += 1;
     }
   } finally {
-    sender.close();
+    senders.close();
   }
   return counts;
 }

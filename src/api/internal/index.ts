@@ -191,7 +191,7 @@ internalRouter.get("/cron/emarque-parse", async (c) => {
  * GET /internal/cron/push — rappels programmés (veille de match, séance,
  * table de marque, réponses en attente : modules/push/reminders.ts) puis
  * notifications push en attente (échecs passagers à réessayer, réservations
- * abandonnées). L'envoi sur action reste immédiat ; ce passage rattrape. Sans clé APNs :
+ * abandonnées). L'envoi sur action reste immédiat ; ce passage rattrape. Sans clé APNs ni FCM :
  * `{ enabled: false }`, rien n'est fait.
  */
 internalRouter.get("/cron/push", async (c) => {
