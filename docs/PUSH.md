@@ -1,23 +1,101 @@
 # Notifications push
 
-Envoi direct à Apple (APNs), sans service tiers. Code : `src/modules/push/`.
+Envoi direct à Apple (APNs) et à Google (FCM HTTP v1), sans service tiers ni
+SDK. Code : `src/modules/push/` (`apns.ts`, `fcm.ts`, `service.ts`).
 Les destinataires sont toujours des **licenciés** ; les appareils (sessions
 d'appareil et comptes qui suivent ces licenciés) sont résolus au moment de
-l'envoi. Sans clé APNs sur le serveur, rien n'est mis en file.
+l'envoi. Si ni APNs ni FCM ne sont configurés, rien n'est mis en file.
 
 ## Plateformes
 
-Les jetons portent leur plateforme (`ios` ou `android`). Seuls les jetons iOS
-sont envoyés (APNs). Les jetons Android sont enregistrés mais pas encore
-envoyés (FCM à venir) : ni envoi, ni révocation, ni nouvel essai, et la
-notification de test répond `not_configured`.
+Les jetons portent leur plateforme : `ios` part vers APNs, `android` vers FCM.
+Un service non configuré écarte ses appareils : ni envoi, ni révocation, ni
+nouvel essai. Titre, corps et chemin sont les mêmes des deux côtés (ils
+viennent de la ligne de `notification_outbox`).
 
-Règles communes :
+Dans un lot, les appareils iOS partent d'abord, un par un, puis les appareils
+Android par groupes de 10 en parallèle.
+
+## FCM (Android)
+
+Trois variables, **tout ou rien** (une variable vide compte comme absente) :
+
+| Variable | Contenu (fichier JSON du compte de service) |
+|---|---|
+| `FCM_PROJECT_ID` | `project_id` |
+| `FCM_CLIENT_EMAIL` | `client_email` |
+| `FCM_PRIVATE_KEY` | `private_key`, avec de vrais retours à la ligne ou des `\n` |
+
+S'il en manque une, ou si la clé est illisible, FCM est « non configuré » : un
+avertissement par instance, sans valeur, et iOS n'est pas touché.
+
+**Jeton d'accès** : JWT RS256 signé avec la clé du compte de service, échangé
+sur `https://oauth2.googleapis.com/token`. Gardé en mémoire seulement,
+réutilisé jusqu'à 5 minutes avant son expiration, un seul échange à la fois.
+
+**Message** : `notification` (titre, corps), `data.path` (seule clé : `title`,
+`body` et `message` seraient interprétées par `expo-notifications`), priorité
+`HIGH`, `ttl` 24 h, canal `vie-du-club`, `tag` = clé d'idempotence. Chaque appel
+à Google est limité à 10 s.
+
+### Classement des erreurs
+
+D'après `error.details[].errorCode` (`google.firebase.fcm.v1.FcmError`) ; le
+statut HTTP ne sert que si `errorCode` est absent. Références :
+[ErrorCode](https://firebase.google.com/docs/reference/fcm/rest/v1/ErrorCode),
+[codes d'erreur](https://firebase.google.com/docs/cloud-messaging/error-codes).
+
+| Réponse | Effet |
+|---|---|
+| `UNREGISTERED` (404) | Jeton révoqué, motif `FCM:UNREGISTERED` |
+| `INVALID_ARGUMENT` (400), ou 400 sans `errorCode` | Ni révocation ni nouvel essai, erreur journalisée |
+| `SENDER_ID_MISMATCH` (403) | Idem : configuration à vérifier |
+| 401, `THIRD_PARTY_AUTH_ERROR`, 403 `PERMISSION_DENIED` | Jeton d'accès oublié, nouvel essai |
+| `QUOTA_EXCEEDED` (429), `INTERNAL` (500), `UNAVAILABLE` (503) | Nouvel essai |
+| Délai dépassé, erreur réseau, réponse illisible, échec OAuth, code inconnu | Nouvel essai |
+
+Aucune révocation sur un 404 sans `errorCode` : un `FCM_PROJECT_ID` mal saisi
+révoquerait tous les appareils.
+
+Limite : le nouvel essai suit le calendrier de l'outbox (1, 2, 4, 8 min). Il
+n'attend pas `Retry-After`, ni le délai d'au moins une minute que Google
+recommande après un `QUOTA_EXCEEDED` au-delà du premier essai.
+
+## Nouveaux essais, pertes et doublons
+
+- Dès qu'**un** appareil est servi, la notification est marquée `sent` et n'est
+  plus réessayée, pour ne pas doubler chez les autres. **Un appareil en échec
+  passager dans ce lot ne la recevra pas** (il n'y a pas de suivi par appareil) ;
+  la raison reste dans `last_error`.
+- Un nouvel essai (5 au plus) n'a lieu que si aucun appareil n'a été atteint.
+  Un appel hors délai que le service avait pourtant accepté peut alors doubler.
+- **Fonction interrompue pendant un envoi** (limite Vercel) : après 10 minutes,
+  la ligne repasse en `pending` et **tous** les appareils sont resservis, y
+  compris ceux déjà atteints, iOS compris.
+- Sur Android, le `tag` remplace la notification encore affichée, mais le
+  téléphone peut signaler de nouveau, ou la réafficher si elle a été balayée.
+
+## Notification de test
+
+Vers le seul appareil qui la demande : « cet iPhone » (APNs) ou « ce
+téléphone » (FCM), sans `tag`. Service non configuré : `not_configured`.
+
+## Tests manuels
+
+1. Après la fusion, sans les variables FCM : sur iPhone, la notification de test
+   arrive toujours.
+2. Après l'ajout des trois variables dans Vercel et un redéploiement : iOS
+   toujours bon, aucun avertissement FCM dans les logs.
+3. Avec l'app Android 1.0.8 : test depuis le profil, toucher la notification app
+   ouverte, en arrière-plan puis fermée ; vérifier l'arrêt après déconnexion.
+
+## Règles de contenu
 
 - textes courts et **sans nom** (ils s'affichent sur l'écran verrouillé) ;
 - celui qui fait l'action n'est jamais notifié de sa propre action ;
 - jamais pour un match ou une séance passé, annulé ou reporté ;
-- une clé d'idempotence (`dedupe_key`) par notification : pas de doublon.
+- une clé d'idempotence (`dedupe_key`) par notification : mise en file une
+  seule fois (voir « Nouveaux essais, pertes et doublons »).
 
 ## Sur action (`service.ts`, `hooks.ts`)
 
