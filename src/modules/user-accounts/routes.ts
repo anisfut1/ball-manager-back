@@ -108,7 +108,7 @@ publicAccountRouter.post("/invites/accept", async (c) => {
   return c.json(await accountDto(db, clubId, user), 200, NO_STORE);
 });
 
-/** PUT …/account/push-token — jeton APNs de cet iPhone pour ce compte (demandé après la connexion). */
+/** PUT …/account/push-token — jeton push de cet appareil pour ce compte (demandé après la connexion). */
 publicAccountRouter.put("/push-token", async (c) => {
   limit(c, "push", 20);
   const user = await requireAccount(c);
@@ -117,11 +117,11 @@ publicAccountRouter.put("/push-token", async (c) => {
   return c.body(null, 204);
 });
 
-/** POST …/account/push-token/remove — déconnexion de cet iPhone (ses notifications cessent). */
+/** POST …/account/push-token/remove — déconnexion de cet appareil (ses notifications cessent). */
 publicAccountRouter.post("/push-token/remove", async (c) => {
   const user = await requireAccount(c);
   const body = await parse(AccountPushTokenRefDtoSchema, c);
-  await removeAccountPushToken(c.get("supabase"), { userId: user.id, clubId: c.get("publicClub").id }, body.token);
+  await removeAccountPushToken(c.get("supabase"), { userId: user.id, clubId: c.get("publicClub").id }, body.token, body.platform);
   return c.body(null, 204);
 });
 
@@ -130,7 +130,7 @@ publicAccountRouter.post("/push-test", async (c) => {
   limit(c, "push-test", 10);
   const user = await requireAccount(c);
   const body = await parse(AccountPushTokenRefDtoSchema, c);
-  return c.json(await sendAccountTestPush(c.get("supabase"), { userId: user.id, clubId: c.get("publicClub").id }, body.token), 200, NO_STORE);
+  return c.json(await sendAccountTestPush(c.get("supabase"), { userId: user.id, clubId: c.get("publicClub").id }, body.token, body.platform), 200, NO_STORE);
 });
 
 /**

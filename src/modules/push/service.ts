@@ -1,5 +1,5 @@
 import type { DbClient } from "../../db/client.js";
-import { logError } from "../../logger.js";
+import { logError, logInfo } from "../../logger.js";
 import { isPersonalLinkExpired } from "../public-tables/token.js";
 import { apnsConfig, createApnsSender, type PushEnvironment, type PushSender } from "./apns.js";
 
@@ -59,12 +59,30 @@ export function setPushSenderFactoryForTests(factory: () => PushSender | null): 
 
 // ─── Jetons d'appareil ──────────────────────────────────────────────────────
 
-export const APNS_TOKEN = /^[0-9a-f]{64,200}$/i;
+export type PushPlatform = "ios" | "android";
+
+interface PushTokenInput {
+  token: string;
+  platform?: PushPlatform;
+  /** Environnement APNs : obligatoire pour iOS (contrat), sans objet pour Android. */
+  environment?: PushEnvironment;
+  appVersion?: string | null;
+}
+
+/** Un jeton APNs (hexadécimal) est rangé en minuscules ; un jeton FCM est sensible à la casse. */
+const storedToken = (platform: PushPlatform, token: string) => (platform === "android" ? token : token.toLowerCase());
+
+const registeredFields = ({ token, platform = "ios", environment = "production", appVersion }: PushTokenInput) => ({
+  token: storedToken(platform, token),
+  platform,
+  environment: platform === "android" ? ("production" as const) : environment,
+  app_version: appVersion?.slice(0, 32) ?? null,
+});
 
 export async function registerPushToken(
   db: DbClient,
   session: { id: string; clubId: string },
-  input: { token: string; environment: PushEnvironment; appVersion?: string | null },
+  input: PushTokenInput,
   now: Date = new Date(),
 ): Promise<void> {
   const at = now.toISOString();
@@ -72,10 +90,7 @@ export async function registerPushToken(
     {
       session_id: session.id,
       club_id: session.clubId,
-      token: input.token.toLowerCase(),
-      platform: "ios",
-      environment: input.environment,
-      app_version: input.appVersion?.slice(0, 32) ?? null,
+      ...registeredFields(input),
       last_seen_at: at,
       revoked_at: null,
       revoked_reason: null,
@@ -100,7 +115,7 @@ async function revokeTokenEverywhere(db: DbClient, token: string, reason: string
 export async function registerAccountPushToken(
   db: DbClient,
   account: { userId: string; clubId: string; sessionId: string | null },
-  input: { token: string; environment: PushEnvironment; appVersion?: string | null },
+  input: PushTokenInput,
   now: Date = new Date(),
 ): Promise<void> {
   const at = now.toISOString();
@@ -110,10 +125,7 @@ export async function registerAccountPushToken(
       club_id: account.clubId,
       // Toujours écrite : un ré-enregistrement rattache le jeton à la session courante.
       auth_session_id: account.sessionId,
-      token: input.token.toLowerCase(),
-      platform: "ios",
-      environment: input.environment,
-      app_version: input.appVersion?.slice(0, 32) ?? null,
+      ...registeredFields(input),
       last_seen_at: at,
       revoked_at: null,
       revoked_reason: null,
@@ -122,15 +134,24 @@ export async function registerAccountPushToken(
   );
 }
 
-/** Déconnexion d'un iPhone : son jeton seulement (les autres appareils du compte continuent de recevoir). */
-export async function removeAccountPushToken(db: DbClient, account: { userId: string; clubId: string }, token: string, now: Date = new Date()): Promise<void> {
-  await db.from("account_push_tokens").update({ revoked_at: now.toISOString(), revoked_reason: "user" }).eq("user_id", account.userId).eq("club_id", account.clubId).eq("token", token.toLowerCase()).is("revoked_at", null);
+/** Déconnexion d'un appareil : son jeton seulement (les autres appareils du compte continuent de recevoir). */
+export async function removeAccountPushToken(db: DbClient, account: { userId: string; clubId: string }, token: string, platform: PushPlatform = "ios", now: Date = new Date()): Promise<void> {
+  await db.from("account_push_tokens").update({ revoked_at: now.toISOString(), revoked_reason: "user" }).eq("user_id", account.userId).eq("club_id", account.clubId).eq("token", storedToken(platform, token)).is("revoked_at", null);
 }
 
 export interface PushTarget {
   token: string;
   environment: PushEnvironment;
+  platform: PushPlatform;
 }
+
+/**
+ * Jetons Android : pas encore d'envoi FCM. Ils ne doivent JAMAIS partir vers
+ * APNs, qui les refuserait (`BadDeviceToken`) et les ferait révoquer. On écarte
+ * `android` (au lieu de n'accepter que `ios`) pour qu'une plateforme non lue ne
+ * coupe pas les iPhone.
+ */
+const isAndroid = (target: PushTarget) => target.platform === "android";
 
 /** Appareils joignables pour ces licenciés de CE club (un appareil = une fois, même avec deux enfants). */
 export async function pushTargets(db: DbClient, clubId: string, licencieIds: readonly string[], now: Date = new Date()): Promise<PushTarget[]> {
@@ -153,7 +174,7 @@ async function accountPushTargets(db: DbClient, clubId: string, licencieIds: rea
   if (userIds.length === 0) return [];
   const { data, error } = await db.rpc("account_push_targets", { p_club_id: clubId, p_user_ids: userIds });
   if (error) throw new Error(`Jetons push des comptes illisibles : ${error.message}`);
-  return ((data ?? []) as PushTarget[]).map((t) => ({ token: t.token, environment: t.environment }));
+  return ((data ?? []) as PushTarget[]).map((t) => ({ token: t.token, environment: t.environment, platform: t.platform }));
 }
 
 /** Sessions d'appareil (avant les comptes) : droit adossé à un lien personnel encore valide. */
@@ -171,9 +192,9 @@ async function sessionPushTargets(db: DbClient, clubId: string, licencieIds: rea
   const active = ((sessionRows ?? []) as { id: string; expires_at: string }[]).filter((s) => new Date(s.expires_at).getTime() > now.getTime()).map((s) => s.id);
   if (active.length === 0) return [];
 
-  const { data: tokenRows } = await db.from("device_push_tokens").select("token, environment").eq("club_id", clubId).in("session_id", active).is("revoked_at", null);
+  const { data: tokenRows } = await db.from("device_push_tokens").select("token, environment, platform").eq("club_id", clubId).in("session_id", active).is("revoked_at", null);
   const byToken = new Map<string, PushTarget>();
-  for (const t of (tokenRows ?? []) as { token: string; environment: PushEnvironment }[]) byToken.set(t.token, { token: t.token, environment: t.environment });
+  for (const t of (tokenRows ?? []) as PushTarget[]) byToken.set(t.token, { token: t.token, environment: t.environment, platform: t.platform });
   return [...byToken.values()];
 }
 
@@ -188,13 +209,13 @@ export type PushTestStatus = "sent" | "not_configured" | "no_token" | "failed";
  * file : un test raté ne se renvoie pas tout seul.
  */
 export async function sendTestPush(db: DbClient, session: { id: string; clubId: string }, now: Date = new Date()): Promise<{ status: PushTestStatus; reason: string | null }> {
-  const { data: row } = await db.from("device_push_tokens").select("token, environment").eq("session_id", session.id).is("revoked_at", null).maybeSingle();
+  const { data: row } = await db.from("device_push_tokens").select("token, environment, platform").eq("session_id", session.id).is("revoked_at", null).maybeSingle();
   return sendTestPushTo(db, session.clubId, row as PushTarget | null, now);
 }
 
 /** Même test pour un compte : uniquement vers le jeton de CET iPhone, s'il appartient bien au compte. */
-export async function sendAccountTestPush(db: DbClient, account: { userId: string; clubId: string }, token: string, now: Date = new Date()): Promise<{ status: PushTestStatus; reason: string | null }> {
-  const { data: row } = await db.from("account_push_tokens").select("token, environment").eq("user_id", account.userId).eq("club_id", account.clubId).eq("token", token.toLowerCase()).is("revoked_at", null).maybeSingle();
+export async function sendAccountTestPush(db: DbClient, account: { userId: string; clubId: string }, token: string, platform: PushPlatform = "ios", now: Date = new Date()): Promise<{ status: PushTestStatus; reason: string | null }> {
+  const { data: row } = await db.from("account_push_tokens").select("token, environment, platform").eq("user_id", account.userId).eq("club_id", account.clubId).eq("token", storedToken(platform, token)).is("revoked_at", null).maybeSingle();
   return sendTestPushTo(db, account.clubId, row as PushTarget | null, now);
 }
 
@@ -203,6 +224,7 @@ async function sendTestPushTo(db: DbClient, clubId: string, target: PushTarget |
   if (!sender) return { status: "not_configured", reason: null };
   try {
     if (!target) return { status: "no_token", reason: null };
+    if (isAndroid(target)) return { status: "not_configured", reason: null };
     const { data: club } = await db.from("clubs").select("slug").eq("id", clubId).maybeSingle();
     const slug = (club as { slug: string } | null)?.slug ?? "";
     const result = await sender.send(target.token, target.environment, {
@@ -323,7 +345,9 @@ async function deliver(db: DbClient, sender: PushSender, row: OutboxRow, now: Da
     logError("Destinataires push illisibles", error);
     transient = "Destinataires illisibles";
   }
-  for (const target of targets) {
+  const android = targets.filter(isAndroid).length;
+  if (android > 0) logInfo("Cibles Android ignorées : envoi FCM pas encore disponible", { notification: row.id, devices: android });
+  for (const target of targets.filter((t) => !isAndroid(t))) {
     const result = await sender.send(target.token, target.environment, { title: row.title, body: row.body, path: row.path, threadId: row.kind, collapseId: row.dedupe_key });
     if (result.ok) delivered += 1;
     else if (result.permanent) await revokeTokenEverywhere(db, target.token, result.reason, now);

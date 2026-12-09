@@ -96,7 +96,7 @@ describe("envoi : seulement aux comptes dont la session existe encore", () => {
 
   it("session valide : envoi inchangé (jeton et environnement)", async () => {
     accountToken(TOKEN, SESSION_1);
-    expect(await pushTargets(db(), CLUB.id, [LINA])).toEqual([{ token: TOKEN, environment: "production" }]);
+    expect(await pushTargets(db(), CLUB.id, [LINA])).toEqual([{ token: TOKEN, environment: "production", platform: "ios" }]);
     await convocation();
     expect(sent).toEqual([TOKEN]);
   });

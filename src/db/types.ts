@@ -759,7 +759,7 @@ export interface Database {
           session_id: string;
           club_id: string;
           token: string;
-          platform: "ios";
+          platform: "ios" | "android";
           environment: "development" | "production";
           app_version: string | null;
           created_at: string;
@@ -772,7 +772,7 @@ export interface Database {
           session_id: string;
           club_id: string;
           token: string;
-          platform?: "ios";
+          platform?: "ios" | "android";
           environment: "development" | "production";
           app_version?: string | null;
           created_at?: string;
@@ -905,7 +905,7 @@ export interface Database {
           user_id: string;
           club_id: string;
           token: string;
-          platform: "ios";
+          platform: "ios" | "android";
           environment: "development" | "production";
           app_version: string | null;
           created_at: string;
@@ -919,7 +919,7 @@ export interface Database {
           user_id: string;
           club_id: string;
           token: string;
-          platform?: "ios";
+          platform?: "ios" | "android";
           environment: "development" | "production";
           app_version?: string | null;
           created_at?: string;
@@ -1802,7 +1802,7 @@ export interface Database {
       claim_next_fbi_job_for_club: Fn<{ p_club_id: string; p_worker_id: string }, FbiJobRow | null>;
       claim_next_discover_job_in_session: Fn<{ p_club_id: string; p_worker_id: string }, FbiJobRow | null>;
       delete_licencie_access: Fn<{ p_club_id: string; p_licencie_ids: string[] }, string[]>;
-      account_push_targets: Fn<{ p_club_id: string; p_user_ids: string[] }, { token: string; environment: "development" | "production" }[]>;
+      account_push_targets: Fn<{ p_club_id: string; p_user_ids: string[] }, { token: string; environment: "development" | "production"; platform: "ios" | "android" }[]>;
     };
     Enums: {
       club_role: ClubRole;

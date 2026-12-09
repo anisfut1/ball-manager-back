@@ -715,7 +715,7 @@ describe("suppression du compte et notifications", () => {
     state.accountLinks.push({ id: "l2", club_id: CLUB_A.id, user_id: "pere", licencie_id: LINA, status: "active", source: "admin" });
     const token = "a".repeat(64);
     expect((await account("/push-token", { method: "PUT", as: "mere", body: { token, environment: "production" } })).status).toBe(204);
-    expect(await pushTargets(buildFakeClubSupabase(state), CLUB_A.id, [LINA])).toEqual([{ token, environment: "production" }]);
+    expect(await pushTargets(buildFakeClubSupabase(state), CLUB_A.id, [LINA])).toEqual([{ token, environment: "production", platform: "ios" }]);
 
     expect((await account("", { method: "DELETE", as: "mere" })).status).toBe(204);
     expect(state.deletedAuthUsers).toEqual(["mere"]);

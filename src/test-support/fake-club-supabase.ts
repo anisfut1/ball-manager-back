@@ -639,7 +639,7 @@ function fakeAccountPushTargets(state: FakeClubSupabaseState, args: { p_club_id:
     return state.authSessions.some((s) => s.id === t.auth_session_id && s.user_id === t.user_id && (!s.not_after || new Date(s.not_after as string).getTime() > now));
   };
   const rows = state.accountPushTokens.filter((t) => t.club_id === args.p_club_id && args.p_user_ids.includes(t.user_id as string) && !t.revoked_at && valid(t));
-  return { data: rows.map((t) => ({ token: t.token, environment: t.environment })), error: null };
+  return { data: rows.map((t) => ({ token: t.token, environment: t.environment, platform: t.platform })), error: null };
 }
 
 /**

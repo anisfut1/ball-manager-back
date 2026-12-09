@@ -5,6 +5,13 @@ Les destinataires sont toujours des **licenciés** ; les appareils (sessions
 d'appareil et comptes qui suivent ces licenciés) sont résolus au moment de
 l'envoi. Sans clé APNs sur le serveur, rien n'est mis en file.
 
+## Plateformes
+
+Les jetons portent leur plateforme (`ios` ou `android`). Seuls les jetons iOS
+sont envoyés (APNs). Les jetons Android sont enregistrés mais pas encore
+envoyés (FCM à venir) : ni envoi, ni révocation, ni nouvel essai, et la
+notification de test répond `not_configured`.
+
 Règles communes :
 
 - textes courts et **sans nom** (ils s'affichent sur l'écran verrouillé) ;

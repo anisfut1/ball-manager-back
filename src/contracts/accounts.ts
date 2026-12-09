@@ -1,3 +1,4 @@
+import { checkPushRegistration, checkPushToken, PushEnvironmentSchema, PushPlatformSchema, PushTokenSchema } from "./push-token.js";
 import { z } from "./zod.js";
 
 /**
@@ -63,10 +64,11 @@ export const AccountInviteDtoSchema = z.object({ code: z.string(), url: z.string
 export const AcceptAccountInviteDtoSchema = z.object({ code: z.string().min(16).max(64) }).strict().openapi("AcceptAccountInviteDto");
 
 export const AccountPushTokenDtoSchema = z
-  .object({ token: z.string().regex(/^[0-9a-fA-F]{64,200}$/, "Jeton APNs invalide."), environment: z.enum(["development", "production"]), appVersion: z.string().trim().max(32).optional() })
+  .object({ token: PushTokenSchema, platform: PushPlatformSchema, environment: PushEnvironmentSchema.optional(), appVersion: z.string().trim().max(32).optional() })
   .strict()
+  .superRefine(checkPushRegistration)
   .openapi("AccountPushTokenDto");
-export const AccountPushTokenRefDtoSchema = z.object({ token: z.string().regex(/^[0-9a-fA-F]{64,200}$/, "Jeton APNs invalide.") }).strict().openapi("AccountPushTokenRefDto");
+export const AccountPushTokenRefDtoSchema = z.object({ token: PushTokenSchema, platform: PushPlatformSchema }).strict().superRefine(checkPushToken).openapi("AccountPushTokenRefDto");
 
 export const AdminAccountLinkDtoSchema = z
   .object({
