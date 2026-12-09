@@ -1,3 +1,4 @@
+import type { Context } from "hono";
 import type { DbClient } from "../../db/client.js";
 import { accountFromRequest, bearerSessionSecret, deviceSessionFromRequest, personalTokenFrom, type RequestLike } from "./credential.js";
 import { licencieFromToken } from "./personal-token.js";
@@ -52,4 +53,15 @@ export async function loadAdultIds(db: DbClient, clubId: string, ids: readonly (
   if (wanted.length === 0) return new Set();
   const { data } = await db.from("licencies").select("id, birth_date").eq("club_id", clubId).in("id", wanted);
   return new Set(((data ?? []) as { id: string; birth_date: string | null }[]).filter((l) => isAdult(l.birth_date, now, timeZone)).map((l) => l.id));
+}
+
+/**
+ * En-têtes de cache d'une réponse qui dépend de l'authentification. Authentifiée : jamais
+ * stockée (`private, no-store`). Anonyme : à revalider à chaque fois (aucun cache partagé).
+ * `Vary` sur les trois en-têtes d'identité, pour qu'aucun cache ne serve la réponse d'un
+ * visiteur à un autre (ni l'inverse). À appeler dès que `isClubViewer` est connu, avant toute erreur.
+ */
+export function setExposureHeaders(c: Context, viewer: boolean): void {
+  c.header("Cache-Control", viewer ? "private, no-store" : "public, max-age=0, must-revalidate");
+  c.header("Vary", "Authorization, X-Personal-Link-Token, X-BM-As", { append: true });
 }

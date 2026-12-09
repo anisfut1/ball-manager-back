@@ -259,3 +259,55 @@ describe("routes personnelles : refusent un appel sans jeton (comportement incha
     });
   }
 });
+
+describe("POST /licencies/search (P-2) : l'identifiant ne mène plus à une fiche complète", () => {
+  const search = (q: string) => app.request(`${base}/licencies/search`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ q }) });
+
+  it("un mineur est trouvable (rattachement), mais son identifiant n'ouvre aucune fiche publique", async () => {
+    const res = await search("Léa Martineau");
+    expect(res.status).toBe(200);
+    const raw = await res.text();
+    const body = JSON.parse(raw);
+    expect(body.licencies).toEqual([{ id: MINOR_ID, firstName: "Léa", lastInitial: "M" }]);
+    expect(raw).not.toContain("Martineau");
+    expect(raw).not.toContain("photos/");
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    // L'identifiant renvoyé ne donne que la même 404 qu'un identifiant inconnu.
+    expect((await get(`/players/${body.licencies[0].id}`)).status).toBe(404);
+  });
+
+  it("un majeur : l'identifiant ouvre seulement la fiche réduite", async () => {
+    const body = await (await search("Camille Dupontelle")).json();
+    const profile = await (await get(`/players/${body.licencies[0].id}`)).json();
+    expect(profile.player).toMatchObject({ lastName: "D.", photoUrl: null });
+  });
+});
+
+describe("en-têtes de cache des routes qui dépendent de l'authentification", () => {
+  const VARY = ["authorization", "x-personal-link-token", "x-bm-as"];
+  const routes = () => [`/players/${ADULT_ID}`, `/matches/${MATCH_ID}`, "/table-leaderboard"];
+
+  for (const path of ["player", "match", "leaderboard"]) {
+    const idx = ["player", "match", "leaderboard"].indexOf(path);
+    it(`${path} : authentifié → private, no-store ; anonyme → revalidation obligatoire ; Vary sur les jetons`, async () => {
+      const route = routes()[idx]!;
+      const auth = await get(route, member);
+      expect(auth.status).toBe(200);
+      expect(auth.headers.get("cache-control")).toBe("private, no-store");
+      const anon = await get(route);
+      expect(anon.status).toBe(200);
+      expect(anon.headers.get("cache-control")).toBe("public, max-age=0, must-revalidate");
+      for (const res of [auth, anon]) {
+        const vary = (res.headers.get("vary") ?? "").toLowerCase();
+        for (const h of VARY) expect(vary, `Vary doit contenir ${h}`).toContain(h);
+      }
+    });
+  }
+
+  it("la 404 d'une fiche de mineur porte aussi Vary, jamais un cache partagé", async () => {
+    const res = await get(`/players/${MINOR_ID}`);
+    expect(res.status).toBe(404);
+    expect((res.headers.get("vary") ?? "").toLowerCase()).toContain("authorization");
+    expect(res.headers.get("cache-control") ?? "").not.toMatch(/s-maxage|max-age=[1-9]/);
+  });
+});

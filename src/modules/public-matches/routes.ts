@@ -6,7 +6,7 @@ import { listMatchesForClub, loadMatchDetails } from "../matches/shared.js";
 import { loadMatchDocuments } from "../documents/shared.js";
 import type { TeamDto } from "../../contracts/clubs.js";
 import { loadClubStandings } from "../standings/shared.js";
-import { isClubViewer, loadAdultIds } from "../public/viewer.js";
+import { isClubViewer, loadAdultIds, setExposureHeaders } from "../public/viewer.js";
 import { reduceIdentity, reducedId } from "../public/reduce.js";
 import type { MatchDetailsDto } from "../../contracts/matches.js";
 
@@ -106,6 +106,7 @@ publicMatchesRouter.get("/matches/:matchId", async (c) => {
   const db = c.get("supabase");
   // Visiteur du club : détail complet, comme avant. Anonyme : personnes réduites (voir `reducePeople`).
   const viewer = await isClubViewer(c.req, db, club.id);
+  setExposureHeaders(c, viewer);
   const dto = await loadMatchDetails(db, club, matchId, { includePhotos: viewer });
   // Garde-fou de publication (processus e-Marque, 2026-10-06 : "un coup les
   // stats sont fausses") : une lecture "à vérifier" (total des points ≠

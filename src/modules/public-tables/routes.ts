@@ -10,7 +10,7 @@ import {
 } from "../../contracts/public-tables.js";
 import { assignTableRole, buildTableSuggestions, loadHomeMatchOrThrow, loadTableAssignmentsList, removeTableRole, setRefereeNotNeeded } from "../tables/shared.js";
 import { loadTableLeaderboard } from "../tables/leaderboard.js";
-import { isClubViewer, loadAdultIds } from "../public/viewer.js";
+import { isClubViewer, loadAdultIds, setExposureHeaders } from "../public/viewer.js";
 import { opaqueId, reduceIdentity } from "../public/reduce.js";
 import { checkQuery, searchRoster } from "./name-search.js";
 import { clientIp, hitRateLimit } from "../../security/rate-limit.js";
@@ -552,6 +552,7 @@ publicTablesRouter.get("/table-leaderboard", async (c) => {
   const db = c.get("supabase");
   const club = c.get("publicClub");
   const [board, viewer] = await Promise.all([loadTableLeaderboard(db, club.id), isClubViewer(c.req, db, club.id)]);
+  setExposureHeaders(c, viewer);
   if (viewer) return c.json(board);
 
   // Anonyme : prénom + initiale, sans photo (rangs et totaux inchangés : réduction après le classement).

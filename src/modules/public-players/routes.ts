@@ -3,7 +3,7 @@ import type { DbClient } from "../../db/client.js";
 import { badRequest, notFound } from "../../api-error.js";
 import { resolvePublicClub, type PublicClub } from "../public/club-resolver.js";
 import { loadPublicPlayerProfile } from "./shared.js";
-import { isClubViewer, loadAdultIds } from "../public/viewer.js";
+import { isClubViewer, loadAdultIds, setExposureHeaders } from "../public/viewer.js";
 import { reduceIdentity } from "../public/reduce.js";
 
 /**
@@ -36,6 +36,7 @@ publicPlayersRouter.get("/:licencieId", async (c) => {
   // réduite (prénom + initiale, sans photo). Mineur, âge inconnu, autre club ou identifiant
   // inconnu : la MÊME 404, pour ne pas révéler que la fiche existe.
   const viewer = await isClubViewer(c.req, db, club.id);
+  setExposureHeaders(c, viewer);
   if (!viewer && !(await loadAdultIds(db, club.id, [licencieId], club.timezone)).has(licencieId)) throw notFound("Joueur introuvable.");
 
   const profile = await loadPublicPlayerProfile(db, club.id, licencieId);
