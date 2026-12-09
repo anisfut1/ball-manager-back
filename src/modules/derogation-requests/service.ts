@@ -1,3 +1,4 @@
+import type { LicencieSubject } from "../public/subject.js";
 import type { DbClient } from "../../db/client.js";
 import type { ClubRole, DerogationRequestStatus } from "../../db/types.js";
 import { DEFAULT_MATCH_DURATION_MINUTES } from "../../scheduling/match-slot.js";
@@ -37,7 +38,10 @@ export async function loadActor(db: DbClient, membershipId: string, userId: stri
  * S'y ajoutent les rôles d'un compte ACTIF rattaché à ce licencié (même
  * règle que `isLicencieClubAdmin` pour les dérogations FBI publiques).
  */
-export async function loadLicencieActor(db: DbClient, clubId: string, licencieId: string): Promise<Actor> {
+export async function loadLicencieActor(db: DbClient, clubId: string, subject: LicencieSubject): Promise<Actor> {
+  const licencieId = subject.id;
+  // Rattachement sans preuve : accès « membre » seulement, jamais de rôle ni d'identité de compte du titulaire.
+  if (subject.weakLink) return { userId: null, licencieId, roles: [] };
   const [{ data: licencie }, { data: memberships }] = await Promise.all([
     db.from("licencies").select("public_admin, public_coach, public_coordinator").eq("id", licencieId).eq("club_id", clubId).maybeSingle(),
     db.from("club_memberships").select("id, user_id").eq("club_id", clubId).eq("licencie_id", licencieId).eq("status", "active"),

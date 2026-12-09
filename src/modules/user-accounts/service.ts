@@ -41,8 +41,18 @@ interface LinkRow {
 
 /** Licenciés ACTIFS d'un compte dans ce club (ordre de rattachement). */
 export async function activeLicencieIds(db: DbClient, clubId: string, userId: string): Promise<string[]> {
-  const { data } = await db.from("account_licencie_links").select("licencie_id, created_at").eq("club_id", clubId).eq("user_id", userId).eq("status", "active").order("created_at", { ascending: true });
-  return ((data ?? []) as { licencie_id: string }[]).map((r) => r.licencie_id);
+  return (await activeLinks(db, clubId, userId)).map((l) => l.licencieId);
+}
+
+/** Rattachement sans preuve : ne donne jamais de droits staff (hotfix, audit du 2026-12-09). */
+export function isWeakLinkSource(source: LinkSource): boolean {
+  return source === "request";
+}
+
+/** Liens ACTIFS d'un compte dans ce club, avec leur source (ordre de rattachement). */
+export async function activeLinks(db: DbClient, clubId: string, userId: string): Promise<{ licencieId: string; source: LinkSource }[]> {
+  const { data } = await db.from("account_licencie_links").select("licencie_id, source, created_at").eq("club_id", clubId).eq("user_id", userId).eq("status", "active").order("created_at", { ascending: true });
+  return ((data ?? []) as { licencie_id: string; source: LinkSource }[]).map((r) => ({ licencieId: r.licencie_id, source: r.source }));
 }
 
 /** Tous les liens du compte dans ce club (actifs et en attente ; les refus ne sont pas montrés). */
@@ -71,11 +81,38 @@ export async function knownEmails(db: DbClient, clubId: string, licencieId: stri
   return emails;
 }
 
+/** Rôles d'adhésion qui font d'une fiche une fiche « staff » (avec les drapeaux `public_admin`, `public_coach`, `public_coordinator`). */
+export const STAFF_MEMBERSHIP_ROLES: readonly string[] = ["club_admin", "correspondant_club", "coach", "responsable_tables"];
+
+/**
+ * Fiche « staff » : un drapeau `public_*`, ou une adhésion ACTIVE du même club
+ * liée à la fiche avec un rôle de gestion. Un rattachement sans preuve ne doit
+ * jamais ouvrir ces droits (hotfix, audit du 2026-12-09).
+ */
+export async function isStaffLicencie(db: DbClient, clubId: string, licencieId: string): Promise<boolean> {
+  const [{ data: licencie }, { data: memberships }] = await Promise.all([
+    db.from("licencies").select("public_admin, public_coach, public_coordinator").eq("id", licencieId).eq("club_id", clubId).maybeSingle(),
+    db.from("club_memberships").select("id").eq("club_id", clubId).eq("licencie_id", licencieId).eq("status", "active"),
+  ]);
+  const flags = licencie as { public_admin?: boolean | null; public_coach?: boolean | null; public_coordinator?: boolean | null } | null;
+  if (flags?.public_admin === true || flags?.public_coach === true || flags?.public_coordinator === true) return true;
+  const ids = ((memberships ?? []) as { id: string }[]).map((m) => m.id);
+  if (ids.length === 0) return false;
+  const { data: grants } = await db.from("membership_roles").select("role").in("membership_id", ids);
+  return ((grants ?? []) as { role: string }[]).some((g) => STAFF_MEMBERSHIP_ROLES.includes(g.role));
+}
+
 async function upsertLink(db: DbClient, input: { clubId: string; userId: string; licencieId: string; status: LinkStatus; source: LinkSource; decidedBy?: string | null }, now: Date): Promise<LinkStatus> {
-  const { data: existing } = await db.from("account_licencie_links").select("id, status").eq("user_id", input.userId).eq("licencie_id", input.licencieId).maybeSingle();
-  const current = existing as { id: string; status: LinkStatus } | null;
-  // Un lien actif ne redescend jamais en attente par une nouvelle demande.
-  if (current?.status === "active") return "active";
+  const { data: existing } = await db.from("account_licencie_links").select("id, status, source").eq("user_id", input.userId).eq("licencie_id", input.licencieId).maybeSingle();
+  const current = existing as { id: string; status: LinkStatus; source: LinkSource } | null;
+  if (current?.status === "active") {
+    // Une preuve forte remplace la source d'un lien sans preuve (sinon un titulaire déjà lié en `request` resterait sans droits).
+    if (isWeakLinkSource(current.source) && !isWeakLinkSource(input.source)) {
+      await db.from("account_licencie_links").update({ source: input.source, decided_at: now.toISOString(), decided_by: input.decidedBy ?? null }).eq("id", current.id);
+    }
+    // Un lien actif ne redescend jamais en attente ni en `request` par une nouvelle demande.
+    return "active";
+  }
   // Rattachement retiré par le club : seule une preuve forte (ou l'admin) le rétablit.
   if (current?.status === "refused" && input.source === "request") throw forbidden("Le club a retiré ce rattachement. Contacte le club.", "LINK_REMOVED_BY_CLUB");
   const decided = input.status === "active" ? { decided_at: now.toISOString(), decided_by: input.decidedBy ?? null } : { decided_at: null, decided_by: null };
@@ -124,6 +161,12 @@ export async function requestLink(
   if (email && user.emailConfirmed && (await knownEmails(db, clubId, input.licencieId, now)).has(email)) {
     return upsertLink(db, { clubId, userId: user.id, licencieId: input.licencieId, status: "active", source: "email_match" }, now);
   }
+  // Sans preuve : jamais vers une fiche staff (un lien actif ou retiré existant garde son traitement habituel).
+  const { data: existing } = await db.from("account_licencie_links").select("status").eq("user_id", user.id).eq("licencie_id", input.licencieId).maybeSingle();
+  const existingStatus = (existing as { status: LinkStatus } | null)?.status;
+  if (existingStatus !== "active" && existingStatus !== "refused" && (await isStaffLicencie(db, clubId, input.licencieId))) {
+    throw forbidden("Cette fiche donne des droits de gestion : le club doit valider le rattachement. Contacte le club.", "LINK_REQUIRES_CLUB_VALIDATION");
+  }
   return upsertLink(db, { clubId, userId: user.id, licencieId: input.licencieId, status: "active", source: "request" }, now);
 }
 
@@ -151,8 +194,12 @@ function hashCode(code: string): string {
 
 /** Lien à partager (Messages, WhatsApp…) : seul un compte ACTIF sur ce licencié peut inviter. */
 export async function createInvite(db: DbClient, clubId: string, userId: string, licencieId: string, now: Date = new Date()): Promise<{ code: string; expiresAt: string }> {
-  const active = await activeLicencieIds(db, clubId, userId);
-  if (!active.includes(licencieId)) throw forbidden("Tu ne suis pas ce licencié.", "NOT_LINKED");
+  const link = (await activeLinks(db, clubId, userId)).find((l) => l.licencieId === licencieId);
+  if (!link) throw forbidden("Tu ne suis pas ce licencié.", "NOT_LINKED");
+  // Un lien sans preuve vers une fiche staff ne peut pas « blanchir » l'accès par une invitation (source `invite`, réputée forte).
+  if (isWeakLinkSource(link.source) && (await isStaffLicencie(db, clubId, licencieId))) {
+    throw forbidden("Cette fiche donne des droits de gestion : le club doit valider le rattachement. Contacte le club.", "LINK_REQUIRES_CLUB_VALIDATION");
+  }
   const code = randomBytes(18).toString("base64url");
   const expiresAt = new Date(now.getTime() + INVITE_TTL_MS).toISOString();
   const { error } = await db.from("account_invites").insert({ club_id: clubId, licencie_id: licencieId, invited_by: userId, code_hash: hashCode(code), expires_at: expiresAt });

@@ -29,10 +29,12 @@ publicHomeRouter.get("/", async (c) => {
   const me = await licencieFromRequest(c.req, db, club.id);
 
   const { data: row } = await db.from("licencies").select("team_id, public_admin, public_coach, public_coordinator, coached_team_ids").eq("id", me.id).eq("club_id", club.id).maybeSingle();
+  // Rattachement sans preuve : accès « membre » (équipe jouée, matchs), sans rôles ni équipes coachées.
+  const staff = !me.weakLink;
   const relations = new Map<string, Set<Relation>>();
   const add = (teamId: string, relation: Relation) => relations.set(teamId, (relations.get(teamId) ?? new Set()).add(relation));
   if (row?.team_id) add(row.team_id, "PLAYER");
-  for (const id of row?.coached_team_ids ?? []) add(id, "COACH");
+  if (staff) for (const id of row?.coached_team_ids ?? []) add(id, "COACH");
 
   const teamIds = [...relations.keys()];
   const { data: teamRows } = teamIds.length ? await db.from("teams").select("id, name, sexe").eq("club_id", club.id).in("id", teamIds) : { data: [] };
@@ -92,7 +94,7 @@ publicHomeRouter.get("/", async (c) => {
 
   const body: PublicHomeDto = {
     licencie: { id: me.id, firstName: me.first_name, lastName: me.last_name },
-    roles: { coach: row?.public_coach === true, coordinator: row?.public_coordinator === true, admin: row?.public_admin === true },
+    roles: { coach: staff && row?.public_coach === true, coordinator: staff && row?.public_coordinator === true, admin: staff && row?.public_admin === true },
     teams,
     upcoming,
     recentResults,
