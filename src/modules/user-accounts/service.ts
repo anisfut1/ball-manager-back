@@ -189,13 +189,13 @@ function hashCode(code: string): string {
   return createHash("sha256").update(code).digest("hex");
 }
 
-/** Lien à partager (Messages, WhatsApp…) : seul un compte ACTIF sur ce licencié peut inviter. */
+/** Lien à partager (Messages, WhatsApp…) : seul un compte ACTIF à preuve forte sur ce licencié peut inviter. */
 export async function createInvite(db: DbClient, clubId: string, userId: string, licencieId: string, now: Date = new Date()): Promise<{ code: string; expiresAt: string }> {
   const link = (await activeLinks(db, clubId, userId)).find((l) => l.licencieId === licencieId);
   if (!link) throw forbidden("Tu ne suis pas ce licencié.", "NOT_LINKED");
-  // Un lien sans preuve vers une fiche staff ne peut pas « blanchir » l'accès par une invitation (source `invite`, réputée forte).
-  if (isWeakLinkSource(link.source) && (await isStaffLicencie(db, clubId, licencieId))) {
-    throw forbidden("Cette fiche donne des droits de gestion : le club doit valider le rattachement. Contacte le club.", "LINK_REQUIRES_CLUB_VALIDATION");
+  // Un lien sans preuve (`request`) ne peut pas « blanchir » l'accès par une invitation (source `invite`, réputée forte), quelle que soit la fiche.
+  if (isWeakLinkSource(link.source)) {
+    throw forbidden("Le club n'a pas encore validé ton rattachement : tu ne peux pas inviter de proche. Contacte le club.", "LINK_REQUIRES_CLUB_VALIDATION");
   }
   const code = randomBytes(18).toString("base64url");
   const expiresAt = new Date(now.getTime() + INVITE_TTL_MS).toISOString();

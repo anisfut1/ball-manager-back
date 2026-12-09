@@ -381,9 +381,17 @@ describe("invitation depuis un rattachement vers une fiche staff (hotfix)", () =
     expect(state.accountInvites).toHaveLength(1);
   });
 
-  it("sentinelle : lien sans preuve vers une fiche ordinaire : invitation possible", async () => {
+  it("lien request actif vers une fiche ordinaire : invitation refusée, aucune invitation créée", async () => {
     link("pere", HUGO, "request");
-    expect((await account("/invites", { method: "POST", as: "pere", body: { licencieId: HUGO } })).status).toBe(201);
+    const res = await account("/invites", { method: "POST", as: "pere", body: { licencieId: HUGO } });
+    expect(res.status).toBe(403);
+    expect((await json<{ error: { code: string } }>(res)).error.code).toBe("LINK_REQUIRES_CLUB_VALIDATION");
+    expect(state.accountInvites).toHaveLength(0);
+  });
+
+  it.each(["personal_link", "email_match", "device_session", "invite", "admin"])("sentinelle : lien %s vers une fiche ordinaire : invitation possible", async (source) => {
+    link("mere", HUGO, source);
+    expect((await account("/invites", { method: "POST", as: "mere", body: { licencieId: HUGO } })).status).toBe(201);
   });
 });
 
