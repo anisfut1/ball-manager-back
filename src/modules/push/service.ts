@@ -235,7 +235,7 @@ export type PushTestStatus = "sent" | "not_configured" | "no_token" | "failed";
 /**
  * « Envoyer une notification de test » (Profil de l'app) : UNIQUEMENT vers le
  * jeton de CETTE session — jamais l'équipe, jamais un autre appareil. Dit
- * aussi si le serveur voit la clé APNs (`not_configured`). Rien n'est mis en
+ * aussi si le service de ce téléphone est configuré (`not_configured`). Rien n'est mis en
  * file : un test raté ne se renvoie pas tout seul.
  */
 export async function sendTestPush(db: DbClient, session: { id: string; clubId: string }, now: Date = new Date()): Promise<{ status: PushTestStatus; reason: string | null }> {
@@ -243,23 +243,26 @@ export async function sendTestPush(db: DbClient, session: { id: string; clubId: 
   return sendTestPushTo(db, session.clubId, row as PushTarget | null, now);
 }
 
-/** Même test pour un compte : uniquement vers le jeton de CET iPhone, s'il appartient bien au compte. */
+/** Même test pour un compte : uniquement vers le jeton de CE téléphone, s'il appartient bien au compte. */
 export async function sendAccountTestPush(db: DbClient, account: { userId: string; clubId: string }, token: string, platform: PushPlatform = "ios", now: Date = new Date()): Promise<{ status: PushTestStatus; reason: string | null }> {
   const { data: row } = await db.from("account_push_tokens").select("token, environment, platform").eq("user_id", account.userId).eq("club_id", account.clubId).eq("token", storedToken(platform, token)).is("revoked_at", null).maybeSingle();
-  return sendTestPushTo(db, account.clubId, row as PushTarget | null, now);
+  return sendTestPushTo(db, account.clubId, row as PushTarget | null, now, platform);
 }
 
-async function sendTestPushTo(db: DbClient, clubId: string, target: PushTarget | null, now: Date): Promise<{ status: PushTestStatus; reason: string | null }> {
-  const sender = senderFactory();
-  if (!sender) return { status: "not_configured", reason: null };
+async function sendTestPushTo(db: DbClient, clubId: string, target: PushTarget | null, now: Date, platform: PushPlatform = "ios"): Promise<{ status: PushTestStatus; reason: string | null }> {
+  const senders = openSenders();
+  if (!senders) return { status: "not_configured", reason: null };
   try {
-    if (!target) return { status: "no_token", reason: null };
-    if (isAndroid(target)) return { status: "not_configured", reason: null };
+    // Sans jeton, la réponse reste celle d'iOS, sauf pour un Android avec FCM.
+    if (!target) return { status: senders.ios || (platform === "android" && senders.android) ? "no_token" : "not_configured", reason: null };
+    const android = isAndroid(target);
+    const sender = android ? senders.android : senders.ios;
+    if (!sender) return { status: "not_configured", reason: null };
     const { data: club } = await db.from("clubs").select("slug").eq("id", clubId).maybeSingle();
     const slug = (club as { slug: string } | null)?.slug ?? "";
     const result = await sender.send(target.token, target.environment, {
       title: "Ball Manager",
-      body: "Les notifications fonctionnent sur cet iPhone.",
+      body: `Les notifications fonctionnent sur ${android ? "ce téléphone" : "cet iPhone"}.`,
       path: `/public/${encodeURIComponent(slug)}/accueil`,
       threadId: "TEST",
     });
@@ -267,7 +270,7 @@ async function sendTestPushTo(db: DbClient, clubId: string, target: PushTarget |
     if (result.permanent) await revokeTokenEverywhere(db, target.token, result.reason, now);
     return { status: "failed", reason: result.reason.slice(0, 200) };
   } finally {
-    sender.close();
+    senders.close();
   }
 }
 
