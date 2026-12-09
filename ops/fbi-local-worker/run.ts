@@ -246,6 +246,8 @@ const browser = await launchServerlessBrowser();
  * un blocage de FBI. Remis à zéro après chaque job journalisé.
  */
 const fbiRequests = new Map<string, number>();
+/** Chemin sans paramètre de matrice : FBI y accroche `;jsessionid=…`, à ne jamais journaliser. */
+const safePath = (url: URL): string => url.pathname.split(";")[0] ?? "";
 const tracedNewContext = browser.newContext.bind(browser);
 browser.newContext = async (options) => {
   const context = await tracedNewContext(options);
@@ -253,7 +255,7 @@ browser.newContext = async (options) => {
     try {
       const url = new URL(request.url());
       if (!url.hostname.endsWith("ffbb.com")) return;
-      const key = `${request.method()} ${url.pathname}`;
+      const key = `${request.method()} ${safePath(url)}`;
       fbiRequests.set(key, (fbiRequests.get(key) ?? 0) + 1);
     } catch {
       // URL illisible : ignorée.
@@ -294,7 +296,7 @@ async function checkSession(): Promise<"authenticated" | "expired" | "network_er
   const before = await jsessionFingerprint();
   try {
     const response = await session.page.goto(`${BASE_URL}/accueil.fbi`, { waitUntil: "domcontentloaded", timeout: 30_000 });
-    const finalPath = new URL(session.page.url()).pathname;
+    const finalPath = safePath(new URL(session.page.url()));
     const passwordField = await selectors.looksLikeLoginPage(session.page);
     const expired = /\/(identification|connexion)\.fbi/.test(finalPath) || passwordField;
     record("session_check", { status: response?.status() ?? null, finalPath, passwordField, jsessionBefore: before, jsessionAfter: await jsessionFingerprint(), sessionSince }, `session : ${expired ? "EXPIRÉE (renvoi vers l'identification)" : "authentifiée"} — ouverte depuis ${sessionSince}`);
