@@ -41,8 +41,18 @@ interface LinkRow {
 
 /** Licenciés ACTIFS d'un compte dans ce club (ordre de rattachement). */
 export async function activeLicencieIds(db: DbClient, clubId: string, userId: string): Promise<string[]> {
-  const { data } = await db.from("account_licencie_links").select("licencie_id, created_at").eq("club_id", clubId).eq("user_id", userId).eq("status", "active").order("created_at", { ascending: true });
-  return ((data ?? []) as { licencie_id: string }[]).map((r) => r.licencie_id);
+  return (await activeLinks(db, clubId, userId)).map((l) => l.licencieId);
+}
+
+/** Rattachement sans preuve : ne donne jamais de droits staff (hotfix, audit du 2026-12-09). */
+export function isWeakLinkSource(source: LinkSource): boolean {
+  return source === "request";
+}
+
+/** Liens ACTIFS d'un compte dans ce club, avec leur source (ordre de rattachement). */
+export async function activeLinks(db: DbClient, clubId: string, userId: string): Promise<{ licencieId: string; source: LinkSource }[]> {
+  const { data } = await db.from("account_licencie_links").select("licencie_id, source, created_at").eq("club_id", clubId).eq("user_id", userId).eq("status", "active").order("created_at", { ascending: true });
+  return ((data ?? []) as { licencie_id: string; source: LinkSource }[]).map((r) => ({ licencieId: r.licencie_id, source: r.source }));
 }
 
 /** Tous les liens du compte dans ce club (actifs et en attente ; les refus ne sont pas montrés). */
@@ -178,8 +188,12 @@ function hashCode(code: string): string {
 
 /** Lien à partager (Messages, WhatsApp…) : seul un compte ACTIF sur ce licencié peut inviter. */
 export async function createInvite(db: DbClient, clubId: string, userId: string, licencieId: string, now: Date = new Date()): Promise<{ code: string; expiresAt: string }> {
-  const active = await activeLicencieIds(db, clubId, userId);
-  if (!active.includes(licencieId)) throw forbidden("Tu ne suis pas ce licencié.", "NOT_LINKED");
+  const link = (await activeLinks(db, clubId, userId)).find((l) => l.licencieId === licencieId);
+  if (!link) throw forbidden("Tu ne suis pas ce licencié.", "NOT_LINKED");
+  // Un lien sans preuve vers une fiche staff ne peut pas « blanchir » l'accès par une invitation (source `invite`, réputée forte).
+  if (isWeakLinkSource(link.source) && (await isStaffLicencie(db, clubId, licencieId))) {
+    throw forbidden("Cette fiche donne des droits de gestion : le club doit valider le rattachement. Contacte le club.", "LINK_REQUIRES_CLUB_VALIDATION");
+  }
   const code = randomBytes(18).toString("base64url");
   const expiresAt = new Date(now.getTime() + INVITE_TTL_MS).toISOString();
   const { error } = await db.from("account_invites").insert({ club_id: clubId, licencie_id: licencieId, invited_by: userId, code_hash: hashCode(code), expires_at: expiresAt });

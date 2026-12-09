@@ -255,6 +255,32 @@ describe("invitation d'un proche", () => {
   });
 });
 
+describe("invitation depuis un rattachement vers une fiche staff (hotfix)", () => {
+  beforeEach(seedStaff);
+  const link = (userId: string, licencieId: string, source: string) =>
+    state.accountLinks.push({ id: `l-${userId}-${licencieId}`, club_id: CLUB_A.id, user_id: userId, licencie_id: licencieId, status: "active", source });
+
+  it("lien sans preuve (déjà en base) vers une fiche staff : invitation refusée, aucune invitation créée", async () => {
+    link("pere", STAFF_ADMIN, "request");
+    const res = await account("/invites", { method: "POST", as: "pere", body: { licencieId: STAFF_ADMIN } });
+    expect(res.status).toBe(403);
+    expect((await json<{ error: { code: string } }>(res)).error.code).toBe("LINK_REQUIRES_CLUB_VALIDATION");
+    expect(state.accountInvites).toHaveLength(0);
+  });
+
+  it.each(["personal_link", "email_match", "device_session", "invite", "admin"])("sentinelle : lien %s vers une fiche staff : invitation possible", async (source) => {
+    link("mere", STAFF_ADMIN, source);
+    const res = await account("/invites", { method: "POST", as: "mere", body: { licencieId: STAFF_ADMIN } });
+    expect(res.status).toBe(201);
+    expect(state.accountInvites).toHaveLength(1);
+  });
+
+  it("sentinelle : lien sans preuve vers une fiche ordinaire : invitation possible", async () => {
+    link("pere", HUGO, "request");
+    expect((await account("/invites", { method: "POST", as: "pere", body: { licencieId: HUGO } })).status).toBe(201);
+  });
+});
+
 describe("administration : comptes rattachés", () => {
   const admin = (path: string, init: Parameters<typeof call>[1] = {}) => call(`/v1/clubs/${CLUB_A.id}/account-links${path}`, { as: "admin", ...init });
   const linkId = async () => (await json<{ links: { id: string }[] }>(await admin(""))).links[0]!.id;
