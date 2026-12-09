@@ -98,7 +98,7 @@ async function revokeTokenEverywhere(db: DbClient, token: string, reason: string
 
 export async function registerAccountPushToken(
   db: DbClient,
-  account: { userId: string; clubId: string },
+  account: { userId: string; clubId: string; sessionId: string | null },
   input: { token: string; environment: PushEnvironment; appVersion?: string | null },
   now: Date = new Date(),
 ): Promise<void> {
@@ -107,6 +107,8 @@ export async function registerAccountPushToken(
     {
       user_id: account.userId,
       club_id: account.clubId,
+      // Toujours écrite : un ré-enregistrement rattache le jeton à la session courante.
+      auth_session_id: account.sessionId,
       token: input.token.toLowerCase(),
       platform: "ios",
       environment: input.environment,
