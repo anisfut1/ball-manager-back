@@ -141,7 +141,7 @@ publicAccountRouter.post("/push-test", async (c) => {
 publicAccountRouter.delete("/", async (c) => {
   limit(c, "delete", 5);
   const user = await requireAccount(c);
-  await deleteAccount(c.get("supabase"), c.get("publicClub").id, user.id);
+  await deleteAccount(c.get("supabase"), user.id);
   return c.body(null, 204);
 });
 

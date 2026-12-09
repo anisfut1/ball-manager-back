@@ -38,6 +38,20 @@ export async function isAccountClubAdmin(db: DbClient, clubId: string, userId: s
   return (roles ?? []).length > 0;
 }
 
+/**
+ * Vrai si le compte est `club_admin` actif dans AU MOINS UN club (quel qu'il
+ * soit). Sert à la suppression de compte : un administrateur ne se supprime
+ * pas « par la bande » depuis un autre club. Distinct de `isAccountClubAdmin`
+ * (connexion admin, limitée au club courant).
+ */
+export async function isAccountAdminAnywhere(db: DbClient, userId: string): Promise<boolean> {
+  const { data: memberships } = await db.from("club_memberships").select("id").eq("user_id", userId).eq("status", "active");
+  const ids = (memberships ?? []).map((m) => m.id as string);
+  if (ids.length === 0) return false;
+  const { data: roles } = await db.from("membership_roles").select("membership_id").in("membership_id", ids).eq("role", "club_admin");
+  return (roles ?? []).length > 0;
+}
+
 async function toAdminSession(db: DbClient, clubId: string, session: AuthSession | null): Promise<AdminSession> {
   if (!session) throw unauthorized("Email ou mot de passe incorrect.", "ADMIN_LOGIN_FAILED");
   if (!(await isAccountClubAdmin(db, clubId, session.user.id))) {
