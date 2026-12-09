@@ -103,6 +103,7 @@ import {
   AccountPushTokenDtoSchema,
   AccountPushTokenRefDtoSchema,
   AccountSessionDtoSchema,
+  AccountLinkQueueDtoSchema,
   AdminAccountLinkListDtoSchema,
   RemoveAccountFromClubResultDtoSchema,
   CreateAccountInviteDtoSchema,
@@ -1437,8 +1438,9 @@ registry.registerPath({ method: "post", path: "/v1/public/clubs/{clubSlug}/team-
   const admin = "/v1/clubs/{clubId}/account-links";
   const linkParams = clubIdParam.extend({ linkId: z.string().uuid() });
   registry.registerPath({ method: "get", path: admin, security: bearerAuth, request: { params: clubIdParam, query: z.object({ status: LinkStatusSchema.optional(), licencieId: z.string().uuid().optional() }) }, responses: { 200: jsonResponse("Comptes liés aux licenciés du club", AdminAccountLinkListDtoSchema), ...errorResponses, ...validationResponses } });
-  registry.registerPath({ method: "post", path: `${admin}/{linkId}/accept`, security: bearerAuth, request: { params: linkParams }, responses: { 204: { description: "Rattachement accepté" }, ...errorResponses } });
-  registry.registerPath({ method: "post", path: `${admin}/{linkId}/refuse`, security: bearerAuth, request: { params: linkParams }, responses: { 204: { description: "Rattachement refusé" }, ...errorResponses } });
+  registry.registerPath({ method: "get", path: `${admin}/queue`, security: bearerAuth, request: { params: clubIdParam }, responses: { 200: jsonResponse("File « à valider » : demandes en attente et liens sans preuve à vérifier (fiches staff réservées au club_admin)", AccountLinkQueueDtoSchema), ...errorResponses } });
+  registry.registerPath({ method: "post", path: `${admin}/{linkId}/accept`, security: bearerAuth, request: { params: linkParams }, responses: { 204: { description: "Rattachement validé (source admin) ; 403 STAFF_LINK_REQUIRES_ADMIN (fiche staff, hors club_admin) ou SELF_DECISION ; 409 LINK_NOT_PENDING" }, ...errorResponses } });
+  registry.registerPath({ method: "post", path: `${admin}/{linkId}/refuse`, security: bearerAuth, request: { params: linkParams }, responses: { 204: { description: "Demande refusée, définitivement sans preuve forte ; 403 STAFF_LINK_REQUIRES_ADMIN ; 409 LINK_NOT_PENDING" }, ...errorResponses } });
   registry.registerPath({ method: "delete", path: `${admin}/{linkId}`, security: bearerAuth, request: { params: linkParams }, responses: { 204: { description: "Rattachement retiré (bloqué)" }, ...errorResponses } });
   registry.registerPath({ method: "post", path: `${admin}/{linkId}/remove-account`, security: bearerAuth, request: { params: linkParams }, responses: { 200: jsonResponse("Compte retiré du club (supprimé s'il ne suit plus personne ailleurs)", RemoveAccountFromClubResultDtoSchema), ...errorResponses } });
 }

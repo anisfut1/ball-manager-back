@@ -404,9 +404,9 @@ describe("administration : comptes rattachés", () => {
     await expect(licencieFromRequest(req({ authorization: "Bearer jwt-pere" }), buildFakeClubSupabase(state), CLUB_A.id)).rejects.toBeTruthy();
     const again = await account("/links", { method: "POST", as: "pere", body: { licencieId: LINA } });
     expect(again.status).toBe(403);
-    // L'admin peut le rétablir.
-    expect((await admin(`/${state.accountLinks[0]!.id}/accept`, { method: "POST" })).status).toBe(204);
-    expect(state.accountLinks[0]!.status).toBe("active");
+    // Le refus reste définitif pour une demande sans preuve : accept répond 409.
+    expect((await admin(`/${state.accountLinks[0]!.id}/accept`, { method: "POST" })).status).toBe(409);
+    expect(state.accountLinks[0]!.status).toBe("refused");
   });
 
   it("retirer le compte : liens coupés, jetons effacés, compte supprimé s'il ne suit personne ailleurs", async () => {
@@ -454,6 +454,154 @@ describe("administration : comptes rattachés", () => {
     state.accountLinks.push({ id: "66666666-6666-4666-8666-000000000001", club_id: CLUB_B.id, user_id: "pere", licencie_id: OTHER_CLUB_KID, status: "active", source: "request" });
     expect((await admin("/66666666-6666-4666-8666-000000000001/remove-account", { method: "POST" })).status).toBe(404);
     expect((await admin("/66666666-6666-4666-8666-000000000001", { method: "DELETE" })).status).toBe(404);
+  });
+});
+
+describe("validation et refus des rattachements par le club", () => {
+  beforeEach(() => {
+    seedStaff();
+    for (const [id, email] of [["corr", "corr@example.test"], ["coach", "coach@example.test"], ["joueur", "joueur@example.test"], ["parent", "parent@example.test"], ["adminb", "adminb@example.test"]] as const) {
+      users[id] = { email, emailConfirmed: true };
+      state.authUsers.push({ id, email } as never);
+    }
+    const member = (clubId: string, userId: string, role: string) => {
+      state.memberships.push({ id: `m-${userId}`, club_id: clubId, user_id: userId, status: "active" } as never);
+      state.roles.push({ membership_id: `m-${userId}`, role, scope_team_id: null } as never);
+    };
+    member(CLUB_A.id, "corr", "correspondant_club");
+    member(CLUB_A.id, "coach", "coach");
+    member(CLUB_A.id, "joueur", "joueur");
+    member(CLUB_A.id, "parent", "parent");
+    member(CLUB_B.id, "adminb", "club_admin");
+  });
+  const admin = (path: string, init: Parameters<typeof call>[1] = {}) => call(`/v1/clubs/${CLUB_A.id}/account-links${path}`, { as: "admin", ...init });
+  const pending = (id: string, licencieId: string, userId = "pere", source = "request", status = "pending") =>
+    state.accountLinks.push({ id, club_id: CLUB_A.id, user_id: userId, licencie_id: licencieId, status, source, created_at: "2026-12-01T10:00:00Z" } as never);
+  const row = (id: string) => state.accountLinks.find((l) => l.id === id)!;
+  const code = async (res: Response) => (await json<{ error: { code: string } }>(res)).error.code;
+  const access = (userId: string) => licencieFromRequest(req({ authorization: `Bearer jwt-${userId}` }), buildFakeClubSupabase(state), CLUB_A.id);
+
+  it("club_admin valide une fiche non staff : active, source admin, le demandeur obtient l'accès", async () => {
+    pending("lk1", HUGO);
+    await expect(access("pere")).rejects.toBeTruthy();
+    expect((await admin("/lk1/accept", { method: "POST" })).status).toBe(204);
+    expect(row("lk1")).toEqual(expect.objectContaining({ status: "active", source: "admin", decided_by: "admin" }));
+    expect(row("lk1").decided_at).toBeTruthy();
+    expect((await access("pere")).id).toBe(HUGO);
+  });
+
+  it("correspondant_club valide une fiche non staff", async () => {
+    pending("lk1", HUGO);
+    expect((await call(`/v1/clubs/${CLUB_A.id}/account-links/lk1/accept`, { method: "POST", as: "corr" })).status).toBe(204);
+    expect(row("lk1")).toEqual(expect.objectContaining({ status: "active", source: "admin", decided_by: "corr" }));
+  });
+
+  it("correspondant_club sur une fiche staff : 403 STAFF_LINK_REQUIRES_ADMIN, lien inchangé (accept et refuse)", async () => {
+    pending("lk1", STAFF_ADMIN);
+    for (const action of ["accept", "refuse"]) {
+      const res = await call(`/v1/clubs/${CLUB_A.id}/account-links/lk1/${action}`, { method: "POST", as: "corr" });
+      expect(res.status).toBe(403);
+      expect(await code(res)).toBe("STAFF_LINK_REQUIRES_ADMIN");
+    }
+    expect(row("lk1")).toEqual(expect.objectContaining({ status: "pending", source: "request" }));
+  });
+
+  it("club_admin valide une fiche staff : les droits staff sont accordés (source forte)", async () => {
+    pending("lk1", STAFF_ADMIN);
+    const me = async () => json<{ isClubAdmin: boolean }>(await call("/v1/public/clubs/club-a/me", { as: "pere" }));
+    expect((await admin("/lk1/accept", { method: "POST" })).status).toBe(204);
+    expect(row("lk1")).toEqual(expect.objectContaining({ status: "active", source: "admin" }));
+    expect((await me()).isClubAdmin).toBe(true);
+  });
+
+  it("refus : refused, aucun accès ; une nouvelle demande sans preuve reste refusée (LINK_REMOVED_BY_CLUB)", async () => {
+    pending("lk1", HUGO);
+    expect((await admin("/lk1/refuse", { method: "POST" })).status).toBe(204);
+    expect(row("lk1")).toEqual(expect.objectContaining({ status: "refused", decided_by: "admin" }));
+    await expect(access("pere")).rejects.toBeTruthy();
+    const again = await account("/links", { method: "POST", as: "pere", body: { licencieId: HUGO } });
+    expect(again.status).toBe(403);
+    expect(await code(again)).toBe("LINK_REMOVED_BY_CLUB");
+  });
+
+  it.each(["accept", "refuse"])("%s sur un lien refused : 409 LINK_NOT_PENDING, il reste refusé", async (action) => {
+    pending("lk1", HUGO, "pere", "request", "refused");
+    const res = await admin(`/lk1/${action}`, { method: "POST" });
+    expect(res.status).toBe(409);
+    expect(await code(res)).toBe("LINK_NOT_PENDING");
+    expect(row("lk1").status).toBe("refused");
+  });
+
+  it("lien actif à preuve forte : accept et refuse refusés en 409, lien inchangé", async () => {
+    pending("lk1", HUGO, "pere", "personal_link", "active");
+    expect((await admin("/lk1/accept", { method: "POST" })).status).toBe(409);
+    expect((await admin("/lk1/refuse", { method: "POST" })).status).toBe(409);
+    expect(row("lk1")).toEqual(expect.objectContaining({ status: "active", source: "personal_link" }));
+  });
+
+  it("accept sur un lien actif de source request « à vérifier » : confirmé, source admin", async () => {
+    pending("lk1", HUGO, "pere", "request", "active");
+    expect((await admin("/lk1/accept", { method: "POST" })).status).toBe(204);
+    expect(row("lk1")).toEqual(expect.objectContaining({ status: "active", source: "admin" }));
+  });
+
+  // L'admin d'un autre club n'est pas membre de CLUB_A : le middleware existant répond 404 (il ne révèle pas le club), jamais un accès.
+  it.each([["coach", [403]], ["joueur", [403]], ["parent", [403]], ["adminb", [403, 404]]] as const)("%s ne peut ni valider ni refuser, ni lire la file", async (as, allowed) => {
+    pending("lk1", HUGO);
+    for (const action of ["accept", "refuse"]) {
+      expect(allowed).toContain((await call(`/v1/clubs/${CLUB_A.id}/account-links/lk1/${action}`, { method: "POST", as })).status);
+    }
+    expect(allowed).toContain((await call(`/v1/clubs/${CLUB_A.id}/account-links/queue`, { as })).status);
+    expect(row("lk1").status).toBe("pending");
+  });
+
+  it.each(["admin", "corr"])("%s ne valide pas sa propre demande : 403 SELF_DECISION", async (as) => {
+    pending("lk1", HUGO, as);
+    const res = await call(`/v1/clubs/${CLUB_A.id}/account-links/lk1/accept`, { method: "POST", as });
+    expect(res.status).toBe(403);
+    expect(await code(res)).toBe("SELF_DECISION");
+    expect(row("lk1").status).toBe("pending");
+  });
+
+  it("un lien d'un autre club est introuvable", async () => {
+    state.accountLinks.push({ id: "lkb", club_id: CLUB_B.id, user_id: "pere", licencie_id: OTHER_CLUB_KID, status: "pending", source: "request" } as never);
+    expect((await admin("/lkb/accept", { method: "POST" })).status).toBe(404);
+    expect((await admin("/lkb/refuse", { method: "POST" })).status).toBe(404);
+  });
+
+  describe("file « à valider »", () => {
+    const SENTINEL_PHONE = "0611223344";
+    beforeEach(() => {
+      Object.assign(state.licencies.find((l) => l.id === HUGO)!, { phone: SENTINEL_PHONE, email: "fiche-hugo@example.test", birth_date: "2011-03-17" });
+      pending("lk-pending", HUGO);
+      pending("lk-staff", STAFF_ADMIN, "mere");
+      pending("lk-toreview", LINA, "pere", "request", "active");
+      pending("lk-strong", NOT_STAFF_PLAYER, "mere", "personal_link", "active");
+      pending("lk-refused", STAFF_COACH, "pere", "request", "refused");
+      state.accountLinks.push({ id: "lk-other", club_id: CLUB_B.id, user_id: "pere", licencie_id: OTHER_CLUB_KID, status: "pending", source: "request" } as never);
+    });
+    type Item = { id: string; firstName: string; lastName: string; requesterEmail: string | null; status: string; source: string; isStaff: boolean; canDecide: boolean };
+    const queue = async (as = "admin") => json<{ items: Item[] }>(await call(`/v1/clubs/${CLUB_A.id}/account-links/queue`, { as }));
+
+    it("club_admin : demandes pending et liens request actifs à vérifier, fiches staff comprises", async () => {
+      const { items } = await queue();
+      expect(items.map((i) => i.id).sort()).toEqual(["lk-pending", "lk-staff", "lk-toreview"]);
+      expect(items.find((i) => i.id === "lk-pending")).toEqual(expect.objectContaining({ firstName: "Hugo", lastName: "MARTIN", requesterEmail: "pere@example.test", status: "pending", source: "request", isStaff: false, canDecide: true }));
+      expect(items.find((i) => i.id === "lk-staff")).toEqual(expect.objectContaining({ isStaff: true, canDecide: true, requesterEmail: "mere@example.test" }));
+      expect(items.find((i) => i.id === "lk-toreview")!.status).toBe("active");
+    });
+
+    it("correspondant_club : seulement les fiches non staff", async () => {
+      const { items } = await queue("corr");
+      expect(items.map((i) => i.id).sort()).toEqual(["lk-pending", "lk-toreview"]);
+      expect(items.every((i) => !i.isStaff && i.canDecide)).toBe(true);
+    });
+
+    it("sentinelles : ni date de naissance, ni téléphone, ni e-mail de la fiche", async () => {
+      const raw = JSON.stringify(await queue());
+      for (const secret of [SENTINEL_PHONE, "2011-03-17", "fiche-hugo@example.test", "2012-01-01"]) expect(raw).not.toContain(secret);
+      expect(raw).not.toMatch(/birth|phone|ficheEmail/i);
+    });
   });
 });
 
