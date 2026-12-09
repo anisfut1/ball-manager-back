@@ -124,6 +124,91 @@ describe("rattachement d'un licencié au compte", () => {
   });
 });
 
+const STAFF_ADMIN = "44444444-4444-4444-8444-0000000000a1";
+const STAFF_COACH = "44444444-4444-4444-8444-0000000000a2";
+const STAFF_COORD = "44444444-4444-4444-8444-0000000000a3";
+const STAFF_MEMBER = "44444444-4444-4444-8444-0000000000a4";
+const STAFF_TABLES = "44444444-4444-4444-8444-0000000000a5";
+const NOT_STAFF_PLAYER = "44444444-4444-4444-8444-0000000000a6";
+const NOT_STAFF_INACTIVE = "44444444-4444-4444-8444-0000000000a7";
+
+/** Fiches staff et non staff fictives : drapeaux `public_*` et adhésions liées à une fiche. */
+function seedStaff() {
+  state.licencies.push(
+    { ...lic(STAFF_ADMIN, "Admin"), public_admin: true } as FakeLicencieRow,
+    { ...lic(STAFF_COACH, "Coach"), public_coach: true } as FakeLicencieRow,
+    { ...lic(STAFF_COORD, "Coord"), public_coordinator: true } as FakeLicencieRow,
+    lic(STAFF_MEMBER, "Membre"),
+    lic(STAFF_TABLES, "Tables"),
+    lic(NOT_STAFF_PLAYER, "Joueur"),
+    lic(NOT_STAFF_INACTIVE, "Inactif"),
+  );
+  const membership = (id: string, licencieId: string, role: string, status = "active") => {
+    state.memberships.push({ id, club_id: CLUB_A.id, user_id: `u-${id}`, status, licencie_id: licencieId } as never);
+    state.roles.push({ membership_id: id, role, scope_team_id: null } as never);
+  };
+  membership("m-staff-member", STAFF_MEMBER, "club_admin");
+  membership("m-staff-tables", STAFF_TABLES, "responsable_tables");
+  membership("m-player", NOT_STAFF_PLAYER, "joueur");
+  membership("m-inactive", NOT_STAFF_INACTIVE, "coach", "inactive");
+}
+
+describe("rattachement sans preuve vers une fiche staff (hotfix)", () => {
+  beforeEach(seedStaff);
+
+  it.each([
+    ["drapeau public_admin", STAFF_ADMIN],
+    ["drapeau public_coach", STAFF_COACH],
+    ["drapeau public_coordinator", STAFF_COORD],
+    ["adhésion active club_admin", STAFF_MEMBER],
+    ["adhésion active responsable_tables", STAFF_TABLES],
+  ])("%s : refusé en 403 LINK_REQUIRES_CLUB_VALIDATION, aucune ligne créée", async (_label, licencieId) => {
+    const before = state.accountLinks.length;
+    const res = await account("/links", { method: "POST", as: "pere", body: { licencieId } });
+    expect(res.status).toBe(403);
+    expect((await json<{ error: { code: string } }>(res)).error.code).toBe("LINK_REQUIRES_CLUB_VALIDATION");
+    expect(state.accountLinks.length).toBe(before);
+  });
+
+  it.each([
+    ["fiche ordinaire", HUGO],
+    ["adhésion joueur", NOT_STAFF_PLAYER],
+    ["adhésion coach inactive", NOT_STAFF_INACTIVE],
+  ])("%s : toujours 201 actif (sentinelle)", async (_label, licencieId) => {
+    const res = await account("/links", { method: "POST", as: "pere", body: { licencieId } });
+    expect(res.status).toBe(201);
+    expect((await json<{ status: string }>(res)).status).toBe("active");
+    expect(state.accountLinks[0]).toEqual(expect.objectContaining({ licencie_id: licencieId, source: "request" }));
+  });
+
+  it("sentinelle : adresse vérifiée connue de la fiche staff → actif en email_match", async () => {
+    state.licencies.find((l) => l.id === STAFF_ADMIN)!.email = "Mere@Example.test";
+    const res = await account("/links", { method: "POST", as: "mere", body: { licencieId: STAFF_ADMIN } });
+    expect(res.status).toBe(201);
+    expect(state.accountLinks[0]).toEqual(expect.objectContaining({ status: "active", source: "email_match" }));
+  });
+
+  it("sentinelle : lien personnel de la fiche staff → actif en personal_link", async () => {
+    state.publicTokens.push({ id: "tok-admin", club_id: CLUB_A.id, licencie_id: STAFF_ADMIN, token_hash: hashPublicToken("admin-token-123456"), email: null, revoked_at: null } as never);
+    const res = await account("/links", { method: "POST", as: "pere", body: { licencieId: STAFF_ADMIN, personalLinkToken: "admin-token-123456" } });
+    expect(res.status).toBe(201);
+    expect(state.accountLinks[0]).toEqual(expect.objectContaining({ status: "active", source: "personal_link" }));
+  });
+
+  it("un lien retiré par le club garde son code LINK_REMOVED_BY_CLUB", async () => {
+    state.accountLinks.push({ id: "l-refused", club_id: CLUB_A.id, user_id: "pere", licencie_id: STAFF_ADMIN, status: "refused", source: "request" });
+    const res = await account("/links", { method: "POST", as: "pere", body: { licencieId: STAFF_ADMIN } });
+    expect((await json<{ error: { code: string } }>(res)).error.code).toBe("LINK_REMOVED_BY_CLUB");
+  });
+
+  it("une demande en attente ne peut pas devenir active sans preuve sur une fiche staff", async () => {
+    state.accountLinks.push({ id: "l-pending", club_id: CLUB_A.id, user_id: "pere", licencie_id: STAFF_ADMIN, status: "pending", source: "request" });
+    const res = await account("/links", { method: "POST", as: "pere", body: { licencieId: STAFF_ADMIN } });
+    expect(res.status).toBe(403);
+    expect(state.accountLinks[0]!.status).toBe("pending");
+  });
+});
+
 describe("droits : le compte agit pour ses licenciés ACTIFS seulement", () => {
   it("aucun lien : NO_LINKED_LICENCIE ; en attente : pas encore de droits", async () => {
     await expect(licencieFromRequest(req({ authorization: "Bearer jwt-pere" }), buildFakeClubSupabase(state), CLUB_A.id)).rejects.toMatchObject({ code: "NO_LINKED_LICENCIE" });
