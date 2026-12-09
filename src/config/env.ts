@@ -47,6 +47,13 @@ const envSchema = z.object({
   APNS_BUNDLE_ID: z.string().min(1).optional().default("fr.ballmanager.app"),
   // Contenu PEM de la clé .p8 (les retours à la ligne peuvent être écrits « \n »).
   APNS_PRIVATE_KEY: z.string().min(1).optional(),
+  // Notifications push Android (FCM HTTP v1, compte de service Firebase). Tout
+  // ou rien. Sans `min(1)` : une variable vide vaut « absente » et ne doit pas
+  // faire planter l'API.
+  FCM_PROJECT_ID: z.string().optional(),
+  FCM_CLIENT_EMAIL: z.string().optional(),
+  // Clé PEM du compte de service (retours à la ligne réels ou écrits « \n »).
+  FCM_PRIVATE_KEY: z.string().optional(),
 });
 
 export type Env = z.infer<typeof envSchema>;

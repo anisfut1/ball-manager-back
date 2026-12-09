@@ -36,7 +36,7 @@ function sanitize(value: unknown, depth = 0, seen: WeakSet<object> = new WeakSet
   return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, sanitize(item, depth + 1, seen)]));
 }
 
-function format(level: "info" | "error", message: string, context?: LogContext) {
+function format(level: "info" | "warn" | "error", message: string, context?: LogContext) {
   return JSON.stringify({
     level,
     message: redactSensitive(message),
@@ -47,6 +47,10 @@ function format(level: "info" | "error", message: string, context?: LogContext) 
 
 export function logInfo(message: string, context?: LogContext): void {
   console.log(format("info", message, context));
+}
+
+export function logWarn(message: string, context?: LogContext): void {
+  console.warn(format("warn", message, context));
 }
 
 export function logError(message: string, error?: unknown, context?: LogContext): void {
