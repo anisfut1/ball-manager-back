@@ -71,3 +71,28 @@ jamais son UUID (le slug seul figure dans le lien public).
 (détail) côté ball-manager-web, réutilisant les mêmes composants d'affichage que la vue
 authentifiée (`MatchTitle`, `HomeMatchesAgenda`, `DerogationCard`) avec
 `isAdmin` figé à `false` — jamais un bouton d'action visible.
+
+## Exposition des personnes (audit du 2026-12-09, P-1 / P-2)
+
+Trois routes publiques renvoient des personnes : `GET /players/:id`, `GET /matches/:matchId`
+et `GET /table-leaderboard`. Elles distinguent deux cas (`isClubViewer`, `src/modules/public/viewer.ts`).
+
+**Visiteur du club** : réponse complète, inchangée. Il faut l'un de ces en-têtes, valide pour CE club :
+- `Authorization: Bearer <JWT Supabase>` d'un compte avec un rattachement actif à preuve forte
+  (`source` ≠ `request`) ou une adhésion active (admin) ;
+- `Authorization: Bearer bmd_…` : session d'appareil (avec `X-BM-As: <licencieId>` pour choisir la personne) ;
+- `X-Personal-Link-Token: <jeton>` : lien personnel valide, non révoqué, non échu.
+
+`X-BM-As` seul ne prouve rien. Un jeton absent, invalide, expiré ou d'un autre club donne la version anonyme (jamais un 401).
+
+**Anonyme** : chaque personne est réduite à `firstName` + initiale (`lastName: "M."`), `photoUrl: null`.
+- `licencieId` / `id` : conservé pour un majeur, `null` pour un mineur ou un âge inconnu (adversaires inclus).
+  Majeur = `birth_date` connue et 18 ans révolus (fuseau du club) ; `birth_date` n'est jamais renvoyée.
+- Fiche joueur : 404 identique à un identifiant inconnu pour un mineur ou un âge inconnu.
+- Classement (TRANSITOIRE) : `licencie.id` est non nul dans le contrat publié ; un mineur anonyme reçoit un UUID
+  aléatoire par requête, qui ne mène à aucune fiche. Passer à `null` quand l'app 1.0.6 et le web seront déployés.
+- Recherche (`POST /licencies/search`) : inchangée (prénom + initiale + `id`, `no-store`) ; l'`id` sert au rattachement
+  et n'ouvre plus aucune fiche de mineur.
+
+**Cache** : visiteur → `Cache-Control: private, no-store` ; anonyme → `public, max-age=0, must-revalidate` ;
+`Vary: Authorization, X-Personal-Link-Token, X-BM-As` dans les deux cas.

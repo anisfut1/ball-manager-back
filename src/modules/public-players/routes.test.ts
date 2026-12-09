@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildFakeClubSupabase, makeFakeClubSupabaseState, type FakeClubSupabaseState, type FakeLicencieRow, type FakeMatchRow, type FakeTeamRow } from "../../test-support/fake-club-supabase.js";
+import { hashPublicToken } from "../public-tables/token.js";
 import { matchResult, summarizePlayedMatches, type PlayedMatchInput } from "./shared.js";
 
 let state: FakeClubSupabaseState;
@@ -64,13 +65,18 @@ const PAST: FakeMatchRow = {
 };
 const NEXT: FakeMatchRow = { ...PAST, id: "55555555-5555-4555-8555-555555555555", match_datetime: "2999-10-10T13:00:00Z", opponent_name: "AGDE", is_home: false, status: "scheduled" };
 
+/** Membre du club (lien personnel) : la fiche complète lui reste servie ; l'anonyme a la version réduite (voir public/exposure.test.ts). */
+const MEMBER: FakeLicencieRow = { ...PLAYER, id: "66666666-6666-4666-8666-666666666666", first_name: "Membre", last_name: "Ordinaire", photo_url: null, birth_date: "1980-01-01" };
+const MEMBER_HEADERS = { "x-personal-link-token": "member-token-0123456789" };
+
 beforeEach(() => {
-  state = makeFakeClubSupabaseState({ clubs: [{ ...CLUB_A }, { ...CLUB_B }], teams: [TEAM], licencies: [PLAYER, PLAYER_B], matches: [PAST, NEXT] });
+  state = makeFakeClubSupabaseState({ clubs: [{ ...CLUB_A }, { ...CLUB_B }], teams: [TEAM], licencies: [PLAYER, PLAYER_B, MEMBER], matches: [PAST, NEXT] });
+  state.publicTokens.push({ id: "tok-m", club_id: CLUB_A.id, licencie_id: MEMBER.id, token_hash: hashPublicToken("member-token-0123456789"), email: null, revoked_at: null } as never);
 });
 
 describe("GET /v1/public/clubs/:clubSlug/players/:licencieId", () => {
-  it("renvoie la fiche publique sans compte, sans aucune donnée personnelle", async () => {
-    const res = await app.request(`/v1/public/clubs/club-a/players/${PLAYER.id}`);
+  it("renvoie la fiche complète à un membre du club, sans aucune donnée sensible", async () => {
+    const res = await app.request(`/v1/public/clubs/club-a/players/${PLAYER.id}`, { headers: MEMBER_HEADERS });
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.player).toEqual({ id: PLAYER.id, firstName: "Léa", lastName: "Martin", photoUrl: "https://example.test/lea.webp", categoryLabel: "U15", sexe: "F" });
@@ -87,18 +93,18 @@ describe("GET /v1/public/clubs/:clubSlug/players/:licencieId", () => {
     ];
     // Match passé de cette saison (date relative à aujourd'hui).
     state.matches = [{ ...PAST, match_datetime: new Date(Date.now() - 86_400_000).toISOString() }, NEXT];
-    const body = await (await app.request(`/v1/public/clubs/club-a/players/${PLAYER.id}`)).json();
+    const body = await (await app.request(`/v1/public/clubs/club-a/players/${PLAYER.id}`, { headers: MEMBER_HEADERS })).json();
     expect(body.tables).toEqual({ done: 1, upcoming: 1, byRole: [{ role: "SCORER", count: 1 }] });
   });
 
   it("404 pour un joueur d'un autre club, jamais ses données", async () => {
-    const res = await app.request(`/v1/public/clubs/club-a/players/${PLAYER_B.id}`);
+    const res = await app.request(`/v1/public/clubs/club-a/players/${PLAYER_B.id}`, { headers: MEMBER_HEADERS });
     expect(res.status).toBe(404);
   });
 
   it("404 pour un identifiant invalide ou un club inconnu", async () => {
     expect((await app.request("/v1/public/clubs/club-a/players/pas-un-uuid")).status).toBe(404);
-    expect((await app.request(`/v1/public/clubs/inconnu/players/${PLAYER.id}`)).status).toBe(404);
+    expect((await app.request(`/v1/public/clubs/inconnu/players/${PLAYER.id}`, { headers: MEMBER_HEADERS })).status).toBe(404);
   });
 });
 

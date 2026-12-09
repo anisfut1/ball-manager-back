@@ -3,6 +3,8 @@ import type { DbClient } from "../../db/client.js";
 import { badRequest, notFound } from "../../api-error.js";
 import { resolvePublicClub, type PublicClub } from "../public/club-resolver.js";
 import { loadPublicPlayerProfile } from "./shared.js";
+import { isClubViewer, loadAdultIds, setExposureHeaders } from "../public/viewer.js";
+import { reduceIdentity } from "../public/reduce.js";
 
 /**
  * Fiche joueur PUBLIQUE, sans compte, lecture seule (retour du club,
@@ -27,5 +29,18 @@ publicPlayersRouter.get("/:licencieId", async (c) => {
   const licencieId = c.req.param("licencieId");
   if (!licencieId) throw badRequest("Paramètre de route :licencieId manquant.");
   if (!UUID.test(licencieId)) throw notFound("Joueur introuvable.");
-  return c.json(await loadPublicPlayerProfile(c.get("supabase"), c.get("publicClub").id, licencieId));
+  const db = c.get("supabase");
+  const club = c.get("publicClub");
+
+  // Visiteur du club : fiche complète, comme avant. Anonyme : seuls les majeurs ont une fiche,
+  // réduite (prénom + initiale, sans photo). Mineur, âge inconnu, autre club ou identifiant
+  // inconnu : la MÊME 404, pour ne pas révéler que la fiche existe.
+  const viewer = await isClubViewer(c.req, db, club.id);
+  setExposureHeaders(c, viewer);
+  if (!viewer && !(await loadAdultIds(db, club.id, [licencieId], club.timezone)).has(licencieId)) throw notFound("Joueur introuvable.");
+
+  const profile = await loadPublicPlayerProfile(db, club.id, licencieId);
+  if (viewer) return c.json(profile);
+  const { firstName, lastName } = reduceIdentity(profile.player.firstName, profile.player.lastName);
+  return c.json({ ...profile, player: { ...profile.player, firstName, lastName: lastName ?? "", photoUrl: null } });
 });

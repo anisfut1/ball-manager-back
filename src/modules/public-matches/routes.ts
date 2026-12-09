@@ -6,6 +6,9 @@ import { listMatchesForClub, loadMatchDetails } from "../matches/shared.js";
 import { loadMatchDocuments } from "../documents/shared.js";
 import type { TeamDto } from "../../contracts/clubs.js";
 import { loadClubStandings } from "../standings/shared.js";
+import { isClubViewer, loadAdultIds, setExposureHeaders } from "../public/viewer.js";
+import { reduceIdentity, reducedId } from "../public/reduce.js";
+import type { MatchDetailsDto } from "../../contracts/matches.js";
 
 /**
  * Vue PUBLIQUE en lecture seule des matchs (retour du club, 2026-09-29 :
@@ -73,20 +76,50 @@ publicMatchesRouter.get("/matches", async (c) => {
   return c.json({ ...result, matches: result.matches.map((m) => ({ ...m, derogationStatus: null })) });
 });
 
+/**
+ * Anonyme : chaque personne (joueurs des deux équipes, coachs, officiels, table) en prénom + initiale,
+ * photo nulle ; `licencieId` conservé pour un majeur lié, `null` sinon (mineur, âge inconnu, adversaire
+ * sans fiche). Les champs restent présents (clients publiés). `birth_date` n'est jamais lue ici.
+ */
+export function reducePeople(dto: MatchDetailsDto, adults: ReadonlySet<string>): MatchDetailsDto {
+  const reduce = <T extends { firstName: string | null; lastName: string | null; licencieId: string | null }>(p: T): T => ({
+    ...p,
+    ...reduceIdentity(p.firstName, p.lastName),
+    licencieId: reducedId(p.licencieId, p.licencieId !== null && adults.has(p.licencieId)),
+  });
+  return {
+    ...dto,
+    participants: dto.participants.map(reduce),
+    coaches: dto.coaches.map(reduce),
+    officials: dto.officials.map(reduce),
+    tableOfficials: dto.tableOfficials.map(reduce),
+    stats: dto.stats.map((s) => ({ ...reduce(s), photoUrl: null })),
+  };
+}
+
 /** GET /v1/public/clubs/:clubSlug/matches/:matchId — fiche complète (composition, stats, officiels, e-Marque), voir `matches/shared.ts#loadMatchDetails`. */
 publicMatchesRouter.get("/matches/:matchId", async (c) => {
   const club = c.get("publicClub");
   const matchId = c.req.param("matchId");
   if (!matchId) throw badRequest("Paramètre de route :matchId manquant.");
 
-  const dto = await loadMatchDetails(c.get("supabase"), club, matchId, { includePhotos: true });
+  const db = c.get("supabase");
+  // Visiteur du club : détail complet, comme avant. Anonyme : personnes réduites (voir `reducePeople`).
+  const viewer = await isClubViewer(c.req, db, club.id);
+  setExposureHeaders(c, viewer);
+  const dto = await loadMatchDetails(db, club, matchId, { includePhotos: viewer });
   // Garde-fou de publication (processus e-Marque, 2026-10-06 : "un coup les
   // stats sont fausses") : une lecture "à vérifier" (total des points ≠
   // score officiel, maillot en double...) ou en erreur n'est JAMAIS
   // affichée au public — l'onglet indique simplement qu'elle est en cours
   // de vérification ; l'admin du club la voit, avec la raison.
   const unpublished = dto.emarque.status === "needs_review" || dto.emarque.status === "error";
-  return c.json(unpublished ? { ...dto, participants: [], coaches: [], stats: [] } : dto);
+  const published = unpublished ? { ...dto, participants: [], coaches: [], stats: [] } : dto;
+  if (viewer) return c.json(published);
+
+  const everyone = [...published.participants, ...published.coaches, ...published.officials, ...published.tableOfficials, ...published.stats];
+  const adults = await loadAdultIds(db, club.id, everyone.map((p) => p.licencieId), club.timezone);
+  return c.json(reducePeople(published, adults));
 });
 
 /**
