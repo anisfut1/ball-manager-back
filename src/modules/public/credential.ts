@@ -4,7 +4,8 @@ import { licencieFromToken } from "./personal-token.js";
 import { looksLikeSessionSecret } from "../device-auth/secrets.js";
 import { resolveDeviceSession, type ResolvedDeviceSession } from "../device-auth/service.js";
 import { verifyAccessToken, type AuthUser } from "../../auth/jwt.js";
-import { activeLicencieIds } from "../user-accounts/service.js";
+import { activeLinks, isWeakLinkSource } from "../user-accounts/service.js";
+import type { LicencieSubject } from "./subject.js";
 
 /**
  * Identité de l'espace public — UN seul point d'entrée pour toutes les routes
@@ -31,8 +32,7 @@ export interface RequestLike {
   query(name: string): string | undefined;
 }
 
-export interface PublicLicencieRow {
-  id: string;
+export interface PublicLicencieRow extends LicencieSubject {
   first_name: string;
   last_name: string;
   team_id: string | null;
@@ -86,26 +86,29 @@ export async function deviceSessionFromRequest(req: RequestLike, db: DbClient, c
 /**
  * Personnes que la requête peut désigner par `as:<licencieId>` (accueil et
  * planning de famille) : licenciés ACTIFS du compte, ou personnes de la
- * session d'appareil. `null` : ni compte ni session (web à liens personnels).
+ * session d'appareil. Chaque entrée porte `weakLink` (lien de compte sans
+ * preuve). `null` : ni compte ni session (web à liens personnels).
  */
-export async function grantedLicencieIds(req: RequestLike, db: DbClient, clubId: string): Promise<Set<string> | null> {
+export async function grantedLicencieIds(req: RequestLike, db: DbClient, clubId: string): Promise<Map<string, { weakLink: boolean }> | null> {
   const account = await accountFromRequest(req);
-  if (account) return new Set(await activeLicencieIds(db, clubId, account.id));
+  if (account) return new Map((await activeLinks(db, clubId, account.id)).map((l) => [l.licencieId, { weakLink: isWeakLinkSource(l.source) }]));
   const session = await deviceSessionFromRequest(req, db, clubId);
-  return session ? new Set(session.grants.map((g) => g.licencieId)) : null;
+  return session ? new Map(session.grants.map((g) => [g.licencieId, { weakLink: false }])) : null;
 }
 
 /** Personne active de la requête (compte, session d'appareil ou lien personnel). */
 export async function licencieFromRequest(req: RequestLike, db: DbClient, clubId: string): Promise<PublicLicencieRow> {
   const account = await accountFromRequest(req);
   if (account) {
-    const ids = await activeLicencieIds(db, clubId, account.id);
+    const links = await activeLinks(db, clubId, account.id);
+    const ids = links.map((l) => l.licencieId);
     const wanted = req.header(ACT_AS_HEADER);
-    const licencieId = wanted ? ids.find((id) => id === wanted) : ids[0];
-    if (!licencieId) throw forbidden(ids.length === 0 ? "Ton compte ne suit encore aucun licencié de ce club." : "Ton compte ne suit pas cette personne.", ids.length === 0 ? "NO_LINKED_LICENCIE" : "NOT_LINKED");
+    const chosen = wanted ? links.find((l) => l.licencieId === wanted) : links[0];
+    const licencieId = chosen?.licencieId;
+    if (!chosen || !licencieId) throw forbidden(ids.length === 0 ? "Ton compte ne suit encore aucun licencié de ce club." : "Ton compte ne suit pas cette personne.", ids.length === 0 ? "NO_LINKED_LICENCIE" : "NOT_LINKED");
     const { data } = await db.from("licencies").select("id, first_name, last_name, team_id").eq("id", licencieId).eq("club_id", clubId).maybeSingle();
     if (!data) throw forbidden("Ton compte ne suit pas cette personne.", "NOT_LINKED");
-    return data as PublicLicencieRow;
+    return { ...(data as Omit<PublicLicencieRow, "weakLink">), weakLink: isWeakLinkSource(chosen.source) };
   }
   const session = await deviceSessionFromRequest(req, db, clubId);
   if (session) {
@@ -114,9 +117,9 @@ export async function licencieFromRequest(req: RequestLike, db: DbClient, clubId
     if (!grant) throw forbidden("Cette personne n'est pas rattachée à cet appareil.", "NOT_IN_SESSION");
     const { data } = await db.from("licencies").select("id, first_name, last_name, team_id").eq("id", grant.licencieId).eq("club_id", clubId).maybeSingle();
     if (!data) throw unauthorized("Session expirée ou révoquée : reconnecte-toi.", "SESSION_INVALID");
-    return data as PublicLicencieRow;
+    return { ...(data as Omit<PublicLicencieRow, "weakLink">), weakLink: false };
   }
   const token = personalTokenFrom(req);
   if (!token) throw badRequest("Lien personnel manquant.", "TOKEN_REQUIRED");
-  return licencieFromToken(db, clubId, token);
+  return { ...(await licencieFromToken(db, clubId, token)), weakLink: false };
 }

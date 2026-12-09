@@ -1,5 +1,6 @@
 import type { DbClient } from "../../db/client.js";
 import { loadActor } from "../derogation-requests/service.js";
+import type { LicencieSubject } from "../public/subject.js";
 import { isLicencieClubAdmin } from "../public-tables/routes.js";
 import type { TrainingActor } from "./service.js";
 
@@ -22,9 +23,11 @@ export async function actorFromAccount(db: DbClient, membershipId: string, userI
   };
 }
 
-export async function actorFromLicencie(db: DbClient, clubId: string, licencieId: string): Promise<TrainingActor & { teamId: string | null; coachTeamList: string[] }> {
+export async function actorFromLicencie(db: DbClient, clubId: string, subject: LicencieSubject): Promise<TrainingActor & { teamId: string | null; coachTeamList: string[] }> {
+  const licencieId = subject.id;
   const { data } = await db.from("licencies").select("team_id, public_admin, public_coach, coached_team_ids").eq("id", licencieId).eq("club_id", clubId).maybeSingle();
-  const isAdmin = data?.public_admin === true || (await isLicencieClubAdmin(db, clubId, licencieId));
-  const coachTeamList = data?.public_coach ? [...(data.coached_team_ids ?? [])] : [];
+  // Rattachement sans preuve : accès « membre » (son équipe), jamais admin ni équipes coachées.
+  const isAdmin = !subject.weakLink && (data?.public_admin === true || (await isLicencieClubAdmin(db, clubId, subject)));
+  const coachTeamList = !subject.weakLink && data?.public_coach ? [...(data.coached_team_ids ?? [])] : [];
   return { isAdmin, coachTeamIds: new Set(coachTeamList), userId: null, licencieId, teamId: data?.team_id ?? null, coachTeamList };
 }

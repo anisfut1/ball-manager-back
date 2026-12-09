@@ -62,7 +62,7 @@ async function tokenCtx(c: Context<PublicEnv>): Promise<TrainingCtx & { licencie
   const db = c.get("supabase");
   const club = c.get("publicClub");
   const licencie = await licencieFromRequest(c.req, db, club.id);
-  const actor = await actorFromLicencie(db, club.id, licencie.id);
+  const actor = await actorFromLicencie(db, club.id, licencie);
   return { db, clubId: club.id, timezone: club.timezone, actor, licencie };
 }
 
@@ -163,23 +163,26 @@ const ACT_AS_PREFIX = "as:";
  * (`Authorization: Bearer …`) : entrées `as:<licencieId>`, chacune vérifiée
  * dans les licenciés du compte / de la session — jamais une autre personne.
  */
-async function peopleOf(db: DbClient, club: PublicClub, tokens: string[], granted: Set<string> | null): Promise<{ people: Person[]; invalid: number[] }> {
+async function peopleOf(db: DbClient, club: PublicClub, tokens: string[], granted: Map<string, { weakLink: boolean }> | null): Promise<{ people: Person[]; invalid: number[] }> {
   const people: Person[] = [];
   const invalid: number[] = [];
   await Promise.all(
     tokens.map(async (token, index) => {
       try {
         let l: { id: string; first_name: string; last_name: string };
+        let weakLink = false;
         if (granted) {
           const id = token.startsWith(ACT_AS_PREFIX) ? token.slice(ACT_AS_PREFIX.length) : "";
-          if (!granted.has(id)) throw new Error("hors session");
+          const grant = granted.get(id);
+          if (!grant) throw new Error("hors session");
+          weakLink = grant.weakLink;
           const { data } = await db.from("licencies").select("id, first_name, last_name").eq("id", id).eq("club_id", club.id).maybeSingle();
           if (!data) throw new Error("introuvable");
           l = data;
         } else {
           l = await licencieFromToken(db, club.id, token);
         }
-        const actor = await actorFromLicencie(db, club.id, l.id);
+        const actor = await actorFromLicencie(db, club.id, { id: l.id, weakLink });
         people.push({ index, licencieId: l.id, firstName: l.first_name, lastName: l.last_name, teamId: actor.teamId, actor });
       } catch {
         invalid.push(index);

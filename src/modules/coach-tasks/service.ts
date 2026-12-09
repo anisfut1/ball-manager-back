@@ -1,3 +1,4 @@
+import type { LicencieSubject } from "../public/subject.js";
 import type { DbClient } from "../../db/client.js";
 import type { Database } from "../../db/types.js";
 import { badRequest, forbidden, notFound } from "../../api-error.js";
@@ -180,7 +181,10 @@ function concerns(task: TaskRow, licencieId: string, coach: boolean): boolean {
   return task.assignee_licencie_id ? task.assignee_licencie_id === licencieId : coach;
 }
 
-export async function checklistFor(db: DbClient, clubId: string, licencieId: string, week: string): Promise<MyCoachChecklistDto> {
+export async function checklistFor(db: DbClient, clubId: string, subject: LicencieSubject, week: string): Promise<MyCoachChecklistDto> {
+  const licencieId = subject.id;
+  // Rattachement sans preuve : la checklist d'un coach est une donnée staff, jamais servie.
+  if (subject.weakLink) return { week, isCoach: false, items: [] };
   const coach = await isCoach(db, clubId, licencieId);
   const tasks = (await tasksOf(db, clubId)).filter((t) => concerns(t, licencieId, coach));
   const completions = (await completionsOf(db, clubId, tasks.map((t) => t.id))).filter((c) => c.licencie_id === licencieId);
@@ -208,8 +212,9 @@ export async function checklistFor(db: DbClient, clubId: string, licencieId: str
  * (`coach_task_events`) pour l'historique des admins ; un clic sans effet
  * (déjà coché / déjà décoché) ne l'est pas.
  */
-export async function setDone(db: DbClient, clubId: string, licencieId: string, taskId: string, week: string, done: boolean, now: Date = new Date()): Promise<void> {
-  const checklist = await checklistFor(db, clubId, licencieId, week);
+export async function setDone(db: DbClient, clubId: string, subject: LicencieSubject, taskId: string, week: string, done: boolean, now: Date = new Date()): Promise<void> {
+  const licencieId = subject.id;
+  const checklist = await checklistFor(db, clubId, subject, week);
   const item = checklist.items.find((i) => i.taskId === taskId);
   if (!item) throw forbidden("Cette tâche ne te concerne pas cette semaine.", "TASK_NOT_ASSIGNED");
   if (done) {

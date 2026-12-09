@@ -81,7 +81,7 @@ async function requirePublicAdmin(c: Context<PublicEnv>): Promise<{ db: DbClient
   const me = await licencieFromRequest(c.req, db, club.id);
   const { data } = await db.from("licencies").select("public_admin, active").eq("id", me.id).eq("club_id", club.id).maybeSingle();
   const row = data as { public_admin: boolean | null; active: boolean | null } | null;
-  if (row?.public_admin !== true || row.active === false) throw forbidden("Réservé aux admins du club.", "NOT_CLUB_ADMIN");
+  if (me.weakLink || row?.public_admin !== true || row.active === false) throw forbidden("Réservé aux admins du club.", "NOT_CLUB_ADMIN");
   return { db, clubId: club.id, timezone: club.timezone };
 }
 
@@ -119,7 +119,7 @@ publicCoachTasksRouter.get("/", async (c) => {
   const db = c.get("supabase");
   const club = c.get("publicClub");
   const me = await licencieFromRequest(c.req, db, club.id);
-  return c.json(await checklistFor(db, club.id, me.id, weekOf(c.req.query("week"), club.timezone)), 200, NO_STORE);
+  return c.json(await checklistFor(db, club.id, me, weekOf(c.req.query("week"), club.timezone)), 200, NO_STORE);
 });
 
 publicCoachTasksRouter.put("/:taskId/done", async (c) => {
@@ -128,8 +128,8 @@ publicCoachTasksRouter.put("/:taskId/done", async (c) => {
   const club = c.get("publicClub");
   const me = await licencieFromRequest(c.req, db, club.id);
   const week = checkableWeek(c, body.week);
-  await setDone(db, club.id, me.id, c.req.param("taskId"), week, true);
-  return c.json(await checklistFor(db, club.id, me.id, week), 200, NO_STORE);
+  await setDone(db, club.id, me, c.req.param("taskId"), week, true);
+  return c.json(await checklistFor(db, club.id, me, week), 200, NO_STORE);
 });
 
 publicCoachTasksRouter.delete("/:taskId/done", async (c) => {
@@ -137,6 +137,6 @@ publicCoachTasksRouter.delete("/:taskId/done", async (c) => {
   const club = c.get("publicClub");
   const me = await licencieFromRequest(c.req, db, club.id);
   const week = checkableWeek(c, c.req.query("week"));
-  await setDone(db, club.id, me.id, c.req.param("taskId"), week, false);
-  return c.json(await checklistFor(db, club.id, me.id, week), 200, NO_STORE);
+  await setDone(db, club.id, me, c.req.param("taskId"), week, false);
+  return c.json(await checklistFor(db, club.id, me, week), 200, NO_STORE);
 });

@@ -31,6 +31,7 @@ import { loadClubDerogations } from "../derogations/list.js";
 import { createDerogationForClub } from "../derogations/create-derogation.js";
 import { respondToDerogationForClub } from "../derogations/respond-derogation.js";
 import { CreateDerogationDtoSchema, RespondToDerogationDtoSchema } from "../../contracts/derogations.js";
+import type { LicencieSubject } from "../public/subject.js";
 import { loadLicencieActor } from "../derogation-requests/service.js";
 import { canCreateAny, canManageRequests } from "../derogation-requests/policy.js";
 
@@ -54,8 +55,7 @@ export const PERSONAL_LINK_COOLDOWN_MS = 60_000;
  * `/v1/public/clubs/:clubSlug` (voir src/api/v1/index.ts).
  */
 
-interface PublicLicencie {
-  id: string;
+interface PublicLicencie extends LicencieSubject {
   firstName: string;
   lastName: string;
   teamId: string | null;
@@ -84,7 +84,7 @@ async function resolvePublicLicencie(c: { req: RequestLike; get: (k: "supabase" 
 
   const licencie = await licencieFromRequest(c.req, supabase, club.id);
 
-  c.set("publicLicencie", { id: licencie.id, firstName: licencie.first_name, lastName: licencie.last_name, teamId: licencie.team_id });
+  c.set("publicLicencie", { id: licencie.id, firstName: licencie.first_name, lastName: licencie.last_name, teamId: licencie.team_id, weakLink: licencie.weakLink });
 }
 
 /** GET /v1/public/clubs/:clubSlug — infos club minimales, jamais de données membres/rôles/FFBB ici. */
@@ -389,7 +389,10 @@ async function createClaimRequest(
  * 2026-10-01 : les dérogations ne s'ouvrent publiquement qu'aux admins du
  * club — le jeton seul ne suffit jamais.
  */
-export async function isLicencieClubAdmin(supabase: DbClient, clubId: string, licencieId: string): Promise<boolean> {
+export async function isLicencieClubAdmin(supabase: DbClient, clubId: string, subject: LicencieSubject): Promise<boolean> {
+  // Rattachement sans preuve : jamais admin (hotfix 2026-12-09).
+  if (subject.weakLink) return false;
+  const licencieId = subject.id;
   // Drapeau posé par un club_admin depuis /joueurs (licencié sans compte, retour du club 2026-10-01).
   const { data: licencie } = await supabase.from("licencies").select("public_admin").eq("id", licencieId).eq("club_id", clubId).maybeSingle();
   if (licencie?.public_admin === true) return true;
@@ -408,9 +411,9 @@ export async function isLicencieClubAdmin(supabase: DbClient, clubId: string, li
  * `licencies.public_coach` ou rôle coach d'un compte rattaché ; admin = voir
  * `isLicencieClubAdmin`. Revérifié à CHAQUE écriture, jamais déduit du client.
  */
-export async function canManagePublicTables(supabase: DbClient, clubId: string, licencieId: string): Promise<boolean> {
-  if (await isLicencieClubAdmin(supabase, clubId, licencieId)) return true;
-  const actor = await loadLicencieActor(supabase, clubId, licencieId);
+export async function canManagePublicTables(supabase: DbClient, clubId: string, subject: LicencieSubject): Promise<boolean> {
+  if (await isLicencieClubAdmin(supabase, clubId, subject)) return true;
+  const actor = await loadLicencieActor(supabase, clubId, subject);
   // Coordinateur inclus (retour du club, 2026-10-02 : « le coordinateur doit l'avoir aussi »).
   return canCreateAny(actor) || canManageRequests(actor);
 }
@@ -422,19 +425,19 @@ export async function canManagePublicTables(supabase: DbClient, clubId: string, 
  * dérogation officielle ». Lecture de la liste, création, réponse
  * (accepter / refuser). Revérifié à chaque appel.
  */
-export async function canManagePublicDerogations(supabase: DbClient, clubId: string, licencieId: string): Promise<boolean> {
-  if (await isLicencieClubAdmin(supabase, clubId, licencieId)) return true;
-  return canManageRequests(await loadLicencieActor(supabase, clubId, licencieId));
+export async function canManagePublicDerogations(supabase: DbClient, clubId: string, subject: LicencieSubject): Promise<boolean> {
+  if (await isLicencieClubAdmin(supabase, clubId, subject)) return true;
+  return canManageRequests(await loadLicencieActor(supabase, clubId, subject));
 }
 
-async function requireDerogationsManager(supabase: DbClient, clubId: string, licencieId: string): Promise<void> {
-  if (!(await canManagePublicDerogations(supabase, clubId, licencieId))) {
+async function requireDerogationsManager(supabase: DbClient, clubId: string, subject: LicencieSubject): Promise<void> {
+  if (!(await canManagePublicDerogations(supabase, clubId, subject))) {
     throw forbidden("Accès réservé au coordinateur et aux administrateurs du club.", "CLUB_ADMIN_REQUIRED");
   }
 }
 
-async function requireTablesManager(supabase: DbClient, clubId: string, licencieId: string): Promise<void> {
-  if (!(await canManagePublicTables(supabase, clubId, licencieId))) {
+async function requireTablesManager(supabase: DbClient, clubId: string, subject: LicencieSubject): Promise<void> {
+  if (!(await canManagePublicTables(supabase, clubId, subject))) {
     throw forbidden("Seuls les coachs et les administrateurs du club peuvent désigner ou retirer quelqu'un d'autre.", "TABLES_MANAGER_REQUIRED");
   }
 }
@@ -448,7 +451,7 @@ publicTablesRouter.get("/me", async (c) => {
   const licencie = c.get("publicLicencie");
   const supabase = c.get("supabase");
   const clubId = c.get("publicClub").id;
-  const [isClubAdmin, actor] = await Promise.all([isLicencieClubAdmin(supabase, clubId, licencie.id), loadLicencieActor(supabase, clubId, licencie.id)]);
+  const [isClubAdmin, actor] = await Promise.all([isLicencieClubAdmin(supabase, clubId, licencie), loadLicencieActor(supabase, clubId, licencie)]);
   // Demandes de dérogation internes : rôles posés depuis /joueurs (coach, coordinateur) ou compte rattaché.
   const derogationRequests = { canCreate: canCreateAny(actor), canManage: canManageRequests(actor) };
   // Même règle que `canManagePublicTables`, sans relire la base.
@@ -473,7 +476,7 @@ publicTablesRouter.get("/derogations", async (c) => {
   const club = c.get("publicClub");
   const me = c.get("publicLicencie");
 
-  await requireDerogationsManager(supabase, club.id, me.id);
+  await requireDerogationsManager(supabase, club.id, me);
 
   const derogations = await loadClubDerogations(supabase, club.id);
   return c.json({ derogations });
@@ -495,7 +498,7 @@ publicTablesRouter.post("/derogations/:derogationId/respond", async (c) => {
   await resolvePublicLicencie(c);
   const supabase = c.get("supabase");
   const club = c.get("publicClub");
-  await requireDerogationsManager(supabase, club.id, c.get("publicLicencie").id);
+  await requireDerogationsManager(supabase, club.id, c.get("publicLicencie"));
 
   const result = await respondToDerogationForClub(supabase, {
     clubId: club.id,
@@ -523,7 +526,7 @@ publicTablesRouter.post("/matches/:matchId/derogation/create", async (c) => {
   await resolvePublicLicencie(c);
   const supabase = c.get("supabase");
   const club = c.get("publicClub");
-  await requireDerogationsManager(supabase, club.id, c.get("publicLicencie").id);
+  await requireDerogationsManager(supabase, club.id, c.get("publicLicencie"));
 
   const result = await createDerogationForClub(supabase, {
     clubId: club.id,
@@ -586,9 +589,9 @@ publicTablesRouter.put("/matches/:matchId/table-assignments/:role", async (c) =>
   const me = c.get("publicLicencie");
 
   const match = await loadHomeMatchOrThrow(supabase, club.id, matchId);
-  const manager = await canManagePublicTables(supabase, club.id, me.id);
+  const manager = await canManagePublicTables(supabase, club.id, me);
 
-  let target: PublicLicencie = me;
+  let target: Omit<PublicLicencie, "weakLink"> = me;
   if (body.data.licencieId && body.data.licencieId !== me.id) {
     if (!manager) throw forbidden("Seuls les coachs et les administrateurs du club peuvent désigner quelqu'un d'autre.", "TABLES_MANAGER_REQUIRED");
     // Scopé à CE club — 404, jamais une 403 qui confirmerait son existence ailleurs.
@@ -639,7 +642,7 @@ publicTablesRouter.delete("/matches/:matchId/table-assignments/:role", async (c)
   if (!parsedRole.success) throw badRequest(`Rôle inconnu : ${role}.`);
 
   // Coach / admin du club : retire n'importe qui (retour du club, 2026-10-02) ; sinon seulement soi-même.
-  const manager = await canManagePublicTables(supabase, club.id, me.id);
+  const manager = await canManagePublicTables(supabase, club.id, me);
   await removeTableRole(club.id, matchId, parsedRole.data, manager ? { actorLicencieId: me.id } : { onlyIfLicencieId: me.id, actorLicencieId: me.id });
 
   return c.json({ removed: true as const });
@@ -659,7 +662,7 @@ publicTablesRouter.get("/matches/:matchId/table-suggestions", async (c) => {
   await resolvePublicLicencie(c);
   const supabase = c.get("supabase");
   const club = c.get("publicClub");
-  await requireTablesManager(supabase, club.id, c.get("publicLicencie").id);
+  await requireTablesManager(supabase, club.id, c.get("publicLicencie"));
 
   return c.json(await buildTableSuggestions(supabase, { id: club.id, timezone: club.timezone }, matchId, query.data.role));
 });
@@ -676,7 +679,7 @@ publicTablesRouter.put("/matches/:matchId/referee-status", async (c) => {
   await resolvePublicLicencie(c);
   const supabase = c.get("supabase");
   const club = c.get("publicClub");
-  await requireTablesManager(supabase, club.id, c.get("publicLicencie").id);
+  await requireTablesManager(supabase, club.id, c.get("publicLicencie"));
 
   await loadHomeMatchOrThrow(supabase, club.id, matchId);
   await setRefereeNotNeeded(club.id, matchId, body.data.noRefereeNeeded, null);

@@ -61,7 +61,7 @@ async function create(body: Record<string, unknown>): Promise<string> {
 
 beforeEach(() => {
   resetRateLimits();
-  const link = (user: string, licencieId: string, clubId = CLUB_A.id) => ({ id: `${user}-${licencieId}`, club_id: clubId, user_id: user, licencie_id: licencieId, status: "active", source: "request", created_at: "2026-01-01T00:00:00Z" });
+  const link = (user: string, licencieId: string, clubId = CLUB_A.id) => ({ id: `${user}-${licencieId}`, club_id: clubId, user_id: user, licencie_id: licencieId, status: "active", source: "personal_link", created_at: "2026-01-01T00:00:00Z" });
   state = makeFakeClubSupabaseState({
     clubs: [{ ...CLUB_A }, { ...CLUB_B }],
     licencies: [lic(COACH1, "Paul", true), lic(COACH2, "Léa", true), lic(JOUEUR, "Tom", false), { ...lic(ADMIN_LIC, "Inès", false), public_admin: true } as FakeLicencieRow, lic(COACH_B, "Zoé", true, CLUB_B.id)],

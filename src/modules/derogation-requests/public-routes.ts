@@ -33,7 +33,7 @@ async function publicContext(c: { get: (k: "supabase" | "publicClub") => unknown
   const db = c.get("supabase") as DbClient;
   const club = c.get("publicClub") as PublicClub;
   const licencie = await licencieFromRequest(c.req, db, club.id);
-  const actor = await loadLicencieActor(db, club.id, licencie.id);
+  const actor = await loadLicencieActor(db, club.id, licencie);
   if (!hasDerogationRole(actor)) throw forbidden("Les demandes de dérogation sont réservées aux coachs et au coordinateur du club.", "DEROGATION_ROLE_REQUIRED");
   const name = licencie.first_name.trim() || licencie.last_name.trim() || "Coach";
   return {
