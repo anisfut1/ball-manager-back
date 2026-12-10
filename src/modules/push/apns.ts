@@ -22,8 +22,11 @@ export interface PushMessage {
 
 export type PushResult =
   | { ok: true }
-  /** `permanent` : jeton à révoquer (app supprimée, jeton d'un autre environnement…). */
-  | { ok: false; status: number; reason: string; permanent: boolean };
+  /**
+   * `permanent` : jeton à révoquer (app supprimée, jeton d'un autre environnement…).
+   * `retry: false` : jeton gardé, mais inutile de réessayer (message ou configuration refusés).
+   */
+  | ({ ok: false; status: number; reason: string } & ({ permanent: true; retry?: never } | { permanent: false; retry?: false }));
 
 export interface PushSender {
   send(token: string, environment: PushEnvironment, message: PushMessage): Promise<PushResult>;
