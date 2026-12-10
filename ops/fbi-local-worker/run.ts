@@ -251,7 +251,9 @@ const safePath = (url: URL): string => url.pathname.split(";")[0] ?? "";
 const tracedNewContext = browser.newContext.bind(browser);
 browser.newContext = async (options) => {
   const context = await tracedNewContext(options);
-  context.on("request", (request) => {
+  // Requêtes réellement servies (bloquées et échouées exclues ; une réponse
+  // du cache disque compte encore, celle du cache mémoire non).
+  context.on("requestfinished", (request) => {
     try {
       const url = new URL(request.url());
       if (!url.hostname.endsWith("ffbb.com")) return;
