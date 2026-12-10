@@ -1803,6 +1803,7 @@ export interface Database {
       claim_next_discover_job_in_session: Fn<{ p_club_id: string; p_worker_id: string }, FbiJobRow | null>;
       delete_licencie_access: Fn<{ p_club_id: string; p_licencie_ids: string[] }, string[]>;
       account_push_targets: Fn<{ p_club_id: string; p_user_ids: string[] }, { token: string; environment: "development" | "production"; platform: "ios" | "android" }[]>;
+      revoke_session_by_refresh_token: Fn<{ p_token: string }, boolean>;
     };
     Enums: {
       club_role: ClubRole;

@@ -25,6 +25,15 @@ create table if not exists auth.sessions (
   not_after timestamptz
 );
 
+-- Jetons de rafraîchissement GoTrue (lus par `revoke_session_by_refresh_token`).
+create table if not exists auth.refresh_tokens (
+  id bigserial primary key,
+  token varchar(255) unique,
+  user_id varchar(255),
+  revoked boolean,
+  session_id uuid references auth.sessions (id) on delete cascade
+);
+
 -- Supabase's auth.uid() lit le claim JWT "sub" injecté par PostgREST à
 -- chaque requête. On simule le même mécanisme via un GUC de session
 -- (voir isolation_test.sql : `set request.jwt.claim.sub = '<uuid>'`).
