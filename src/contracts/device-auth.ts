@@ -102,3 +102,11 @@ export const AdminSessionDtoSchema = z
     email: z.string().nullable(),
   })
   .openapi("AdminSessionDto");
+
+/**
+ * Administration SANS reconnexion (2026-12-10, retour du club : « ça doit
+ * marcher direct si on a le bouton ») : l'app connectée avec un COMPTE
+ * `club_admin` de ce club réutilise le jeton de ce compte pour les routes
+ * `/v1/clubs/{clubId}/…`. Cette réponse lui donne seulement le `clubId`.
+ */
+export const AccountAdminDtoSchema = z.object({ clubId: z.string().uuid(), email: z.string().nullable() }).openapi("AccountAdminDto");
