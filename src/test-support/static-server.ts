@@ -21,6 +21,8 @@ export interface StaticRoute {
 export class TestServer {
   private server: Server | null = null;
   private routes = new Map<string, StaticRoute>();
+  /** Requêtes reçues par chemin (pour vérifier ce que le navigateur envoie vraiment). */
+  readonly hits = new Map<string, number>();
   baseUrl = "";
 
   setRoute(route: StaticRoute): void {
@@ -31,6 +33,7 @@ export class TestServer {
     this.server = createServer((req, res) => {
       const url = new URL(req.url ?? "/", "http://localhost");
       const key = `${req.method} ${url.pathname}`;
+      this.hits.set(url.pathname, (this.hits.get(url.pathname) ?? 0) + 1);
       const action = url.searchParams.get("action");
       const route = (action ? this.routes.get(`${key}?action=${action}`) : undefined) ?? this.routes.get(key);
 

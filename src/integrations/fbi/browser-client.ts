@@ -47,6 +47,41 @@ async function loginPageText(page: Page): Promise<string> {
 const SKIPPED_AFTER_LOGIN_TYPES = new Set(["script", "stylesheet", "xhr"]);
 
 /**
+ * Images, polices et médias bloqués SANS `context.route` (2026-12-10) : avec
+ * une interception Playwright, le cache HTTP du navigateur est désactivé, si
+ * bien que chaque page FBI rechargeait tous ses styles et scripts — des
+ * centaines de requêtes pour une synchro (calendrier, licences, dérogations),
+ * suivies d'un blocage de FBI dans l'heure, à la maison comme au bureau. Le
+ * blocage par motif d'URL (protocole Chromium) garde le cache : styles et
+ * scripts ne partent qu'une fois par session.
+ */
+const BLOCKED_ASSET_URLS = ["png", "jpg", "jpeg", "gif", "ico", "bmp", "svg", "webp", "woff", "woff2", "ttf", "otf", "eot", "mp3", "mp4", "webm"].map((ext) => `*.${ext}*`);
+
+/** Bloque les ressources inutiles en gardant le cache ; sans protocole Chromium, retombe sur l'interception (cache perdu). */
+export async function blockAssetsKeepingCache(context: BrowserContext): Promise<void> {
+  const block = async (page: Page): Promise<void> => {
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Network.enable");
+    await cdp.send("Network.setBlockedURLs", { urls: BLOCKED_ASSET_URLS });
+  };
+  try {
+    const probe = await context.newPage();
+    await block(probe);
+    await probe.close();
+  } catch {
+    await context.route("**/*", (route) => (SKIPPED_RESOURCE_TYPES.has(route.request().resourceType()) ? route.abort() : route.continue()));
+    return;
+  }
+  // Chaque onglet est réglé avant sa première navigation (newPage attend le réglage).
+  const newPage = context.newPage.bind(context);
+  context.newPage = async () => {
+    const page = await newPage();
+    await block(page).catch(() => undefined);
+    return page;
+  };
+}
+
+/**
  * Identité du navigateur auprès de FBI (2026-10-06). Par défaut, Chrome sans
  * écran s'annonce « HeadlessChrome » (User-Agent et Sec-CH-UA), en anglais,
  * sous Linux : constaté que FBI coupe alors l'accès de l'adresse utilisée
@@ -437,7 +472,7 @@ export class BrowserFbiClient {
       if (storageState) {
         const context = await this.browser.newContext({ ...fbiBrowserIdentity(this.browser.version()), ...(proxy ? { proxy } : {}), storageState });
         this.lastTrace = this.attachTrace(context);
-        await context.route("**/*", (route) => (SKIPPED_RESOURCE_TYPES.has(route.request().resourceType()) ? route.abort() : route.continue()));
+        await blockAssetsKeepingCache(context);
         const page = await context.newPage();
         const resumed = await page
           .goto(`${this.baseUrl}/accueil.fbi`, { waitUntil: "domcontentloaded", timeout: 25_000 })
@@ -467,15 +502,22 @@ export class BrowserFbiClient {
     this.lastTrace = this.attachTrace(context);
     // Moins de connexions vers FBI (2026-10-06 : FBI coupe au-delà d'un
     // certain volume) : images, polices et médias ne servent à rien ici.
-    // Les feuilles de style restent chargées (visibilité des éléments).
-    let landed = false;
-    await context.route("**/*", (route) => {
-      const request = route.request();
-      const type = request.resourceType();
-      if (type === "document" && /\/accueil\.fbi/.test(request.url())) landed = true;
-      const skip = SKIPPED_RESOURCE_TYPES.has(type) || (this.lightSession && landed && SKIPPED_AFTER_LOGIN_TYPES.has(type));
-      return skip ? route.abort() : route.continue();
-    });
+    // Les feuilles de style restent chargées (visibilité des éléments), et
+    // mises en cache une fois pour toutes (voir blockAssetsKeepingCache).
+    // Session légère (feuilles e-Marque) : tri par type après la connexion,
+    // qui demande l'interception. Sinon, blocage qui garde le cache.
+    if (this.lightSession) {
+      let landed = false;
+      await context.route("**/*", (route) => {
+        const request = route.request();
+        const type = request.resourceType();
+        if (type === "document" && /\/accueil\.fbi/.test(request.url())) landed = true;
+        const skip = SKIPPED_RESOURCE_TYPES.has(type) || (landed && SKIPPED_AFTER_LOGIN_TYPES.has(type));
+        return skip ? route.abort() : route.continue();
+      });
+    } else {
+      await blockAssetsKeepingCache(context);
+    }
     const page = await context.newPage();
 
     try {
