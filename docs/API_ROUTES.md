@@ -1,7 +1,7 @@
 # Inventaire des routes de l'API
 
 > Fichier **généré** par `npm run docs:routes` (ops/docs/generate-routes-doc.ts) — ne pas modifier à la main.
-> 226 routes montées dans le code, 218 décrites dans le contrat OpenAPI (`/openapi.json`, `/docs`).
+> 227 routes montées dans le code, 219 décrites dans le contrat OpenAPI (`/openapi.json`, `/docs`).
 
 Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits vérifiés par club ; **Public** = sans compte ; **Public (lien perso si action)** = lecture libre, écriture avec le jeton du lien personnel ; **Secret cron** = `CRON_SECRET`.
 
@@ -209,6 +209,7 @@ Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits v
 | POST | `/v1/account/password-reset` | Public | Demande prise en compte |
 | POST | `/v1/account/refresh` | Public | Session renouvelée |
 | POST | `/v1/account/sign-in` | Public | Session ouverte |
+| POST | `/v1/account/sign-out` | Public | Session fermée |
 | POST | `/v1/account/sign-up` | Public | Demande prise en compte (même réponse que l'adresse ait un compte ou non) |
 | POST | `/v1/account/sign-up/resend` | Public | Demande prise en compte (même réponse que l'adresse ait un compte ou non) |
 | POST | `/v1/account/sign-up/verify` | Public | Adresse vérifiée, session ouverte |

@@ -110,7 +110,7 @@ import {
   CreateAccountLinkDtoSchema,
   ImportDeviceSessionDtoSchema,
   LinkStatusSchema,
-  RefreshAccountDtoSchema,
+  RefreshAccountDtoSchema, SignOutAccountDtoSchema,
   ResendCodeDtoSchema,
   SignInDtoSchema,
   SignUpDtoSchema,
@@ -1423,6 +1423,7 @@ registry.registerPath({ method: "post", path: "/v1/public/clubs/{clubSlug}/team-
   registry.registerPath({ method: "post", path: "/v1/account/sign-up/verify", request: body(VerifySignUpDtoSchema), responses: { 200: jsonResponse("Adresse vérifiée, session ouverte", AccountSessionDtoSchema), 401: jsonResponse("Mot de passe incorrect", ErrorEnvelopeSchema), ...tooMany, ...validationResponses } });
   registry.registerPath({ method: "post", path: "/v1/account/sign-in", request: body(SignInDtoSchema), responses: { 200: jsonResponse("Session ouverte", AccountSessionDtoSchema), 401: jsonResponse("Email ou mot de passe incorrect", ErrorEnvelopeSchema), 403: jsonResponse("Adresse pas encore vérifiée (EMAIL_NOT_CONFIRMED)", ErrorEnvelopeSchema), ...tooMany, ...validationResponses } });
   registry.registerPath({ method: "post", path: "/v1/account/refresh", request: body(RefreshAccountDtoSchema), responses: { 200: jsonResponse("Session renouvelée", AccountSessionDtoSchema), 401: jsonResponse("Session expirée", ErrorEnvelopeSchema), ...tooMany, ...validationResponses } });
+  registry.registerPath({ method: "post", path: "/v1/account/sign-out", description: "Ferme la session de ce jeton de rafraîchissement, et elle seule. 204 : la session est fermée ou n'existait plus. 400 INVALID_REFRESH_TOKEN : chaîne qui n'est pas un jeton. 503 : réessayer avec le même jeton.", request: body(SignOutAccountDtoSchema), responses: { 204: { description: "Session fermée" }, 503: jsonResponse("Fermeture non confirmée (SIGN_OUT_UNAVAILABLE) : garder le jeton et réessayer", ErrorEnvelopeSchema), ...tooMany, ...validationResponses } });
 
   const base = "/v1/public/clubs/{clubSlug}/account";
   registry.registerPath({ method: "get", path: base, security: bearerAuth, request: { params: clubSlugParam }, responses: { 200: jsonResponse("Compte et licenciés suivis dans ce club", AccountDtoSchema), ...errorResponses } });

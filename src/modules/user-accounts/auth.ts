@@ -1,6 +1,7 @@
 import type { User } from "@supabase/supabase-js";
 import type { DbClient } from "../../db/client.js";
-import { badRequest, forbidden, unauthorized } from "../../api-error.js";
+import { badRequest, forbidden, serviceUnavailable, tooManyRequests, unauthorized } from "../../api-error.js";
+import { logWarn } from "../../logger.js";
 import { appBaseUrl, clubAccountPath, findUserByEmail } from "../../auth/account-invites.js";
 import { links } from "../../links/links.js";
 import { sendEmail } from "../../email/resend.js";
@@ -144,4 +145,47 @@ export async function refresh(auth: PasswordAuth, refreshToken: string): Promise
   const { data, error } = await auth.refreshSession({ refresh_token: refreshToken });
   if (error || !data.session) throw unauthorized("Session expirée. Reconnecte-toi.", "SESSION_EXPIRED");
   return toAccountSession(data.session);
+}
+
+export type SignOutAuth = Pick<PasswordAuth, "refreshSession"> & { signOut(options: { scope: "local" }): Promise<{ error: unknown }> };
+
+/** Le jeton ne désigne plus aucune session : rien à fermer. */
+const SESSION_GONE = new Set(["session_not_found", "refresh_token_not_found"]);
+/** Jeton refusé alors que sa session existe peut-être encore : on la ferme en base. */
+const SESSION_MAY_REMAIN = new Set(["refresh_token_already_used", "session_expired"]);
+
+const signOutUnavailable = () => serviceUnavailable("Déconnexion impossible pour le moment. Réessaie.", "SIGN_OUT_UNAVAILABLE");
+
+/**
+ * Ferme la session d'un jeton de rafraîchissement, et elle seule (les autres
+ * appareils restent connectés). Ne rend la main que si la session est fermée
+ * ou n'existe plus ; sinon lève une erreur, et l'appelant doit réessayer.
+ */
+export async function signOut(auth: SignOutAuth, db: DbClient, refreshToken: string): Promise<void> {
+  const { data, error } = await auth.refreshSession({ refresh_token: refreshToken });
+  if (!error && data.session) {
+    const closed = await auth.signOut({ scope: "local" });
+    if (closed.error) throw signOutFailure("fermeture", closed.error);
+    return;
+  }
+
+  const { name, code } = (error ?? {}) as { name?: string; code?: string };
+  // supabase-js remplace `session_not_found` par cette erreur, sans `code`.
+  if (name === "AuthSessionMissingError" || SESSION_GONE.has(code ?? "")) return;
+  if (SESSION_MAY_REMAIN.has(code ?? "")) {
+    const revoked = await db.rpc("revoke_session_by_refresh_token", { p_token: refreshToken });
+    // Seul le code est journalisé : un message de la base pourrait citer le paramètre.
+    if (revoked.error) throw signOutFailure("fonction", revoked.error);
+    return;
+  }
+  // Chaîne que GoTrue n'a pas pu émettre : réessayer ne changerait rien.
+  if (code === "validation_failed") throw badRequest("Jeton de rafraîchissement invalide.", "INVALID_REFRESH_TOKEN");
+  throw signOutFailure("rafraîchissement", error);
+}
+
+function signOutFailure(step: string, error: unknown): Error {
+  const { code, status } = (error ?? {}) as { code?: string; status?: number };
+  if (status === 429) return tooManyRequests("Trop de demandes d'affilée. Réessaie plus tard.", "RATE_LIMITED");
+  logWarn("Déconnexion de compte impossible", { step, code, status });
+  return signOutUnavailable();
 }

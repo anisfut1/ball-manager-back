@@ -4,8 +4,8 @@ import { badRequest } from "../../api-error.js";
 import { createAnonSupabaseClient, createServiceSupabaseClient } from "../../db/client.js";
 import type { PasswordAuth } from "../device-auth/admin-session.js";
 import { parse } from "../trainings/routes.js";
-import { ClubSlugRef, RefreshAccountDtoSchema, ResendCodeDtoSchema, SignInDtoSchema, SignUpDtoSchema, VerifySignUpDtoSchema } from "../../contracts/accounts.js";
-import { refresh, resendSignUpCode, signIn, startSignUp, verifySignUp } from "../user-accounts/auth.js";
+import { ClubSlugRef, RefreshAccountDtoSchema, ResendCodeDtoSchema, SignInDtoSchema, SignOutAccountDtoSchema, SignUpDtoSchema, VerifySignUpDtoSchema } from "../../contracts/accounts.js";
+import { refresh, resendSignUpCode, signIn, signOut, startSignUp, verifySignUp, type SignOutAuth } from "../user-accounts/auth.js";
 import { sendPasswordReset } from "../../auth/account-invites.js";
 import { logError } from "../../logger.js";
 import { checkRateLimit, clientIp } from "../../security/rate-limit.js";
@@ -105,4 +105,14 @@ accountRouter.post("/refresh", async (c) => {
   if (limited) return limited;
   const body = await parse(RefreshAccountDtoSchema, c);
   return c.json(await refresh(passwordAuth(), body.refreshToken), 200, NO_STORE);
+});
+
+/** POST /v1/account/sign-out — ferme la session de ce jeton de rafraîchissement. */
+accountRouter.post("/sign-out", async (c) => {
+  const limited = ipLimited(c, "sign-out", 60, 60_000);
+  if (limited) return limited;
+  const body = await parse(SignOutAccountDtoSchema, c);
+  // Un seul client pour les deux appels : `signOut` ferme la session que le rafraîchissement vient d'ouvrir.
+  await signOut(createAnonSupabaseClient().auth as unknown as SignOutAuth, createServiceSupabaseClient(), body.refreshToken);
+  return c.body(null, 204, NO_STORE);
 });
