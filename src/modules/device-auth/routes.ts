@@ -1,15 +1,15 @@
 import { Hono, type Context } from "hono";
 import type { DbClient } from "../../db/client.js";
-import { badRequest, tooManyRequests, unauthorized } from "../../api-error.js";
+import { badRequest, forbidden, tooManyRequests, unauthorized } from "../../api-error.js";
 import { resolvePublicClub, type PublicClub } from "../public/club-resolver.js";
-import { deviceSessionFromRequest } from "../public/credential.js";
+import { accountFromRequest, deviceSessionFromRequest } from "../public/credential.js";
 import { clientIp, hitRateLimit } from "../../security/rate-limit.js";
 import { parse } from "../trainings/routes.js";
 import { decryptPublicToken } from "../public-tables/personal-link.js";
 import type { EncryptedPayload } from "../../security/crypto.js";
 import { AddSessionPeopleDtoSchema, CreateAdminSessionDtoSchema, CreateAuthCodeDtoSchema, CreateDeviceSessionDtoSchema, ExchangeAuthCodeDtoSchema, PutPushTokenDtoSchema, RefreshAdminSessionDtoSchema } from "../../contracts/device-auth.js";
 import { createAnonSupabaseClient } from "../../db/client.js";
-import { createAdminSession, refreshAdminSession, type PasswordAuth } from "./admin-session.js";
+import { createAdminSession, isAccountClubAdmin, refreshAdminSession, type PasswordAuth } from "./admin-session.js";
 import { deleteLicencieAccess } from "../account-deletion/service.js";
 import { registerPushToken, removePushToken, sendTestPush } from "../push/service.js";
 import {
@@ -197,21 +197,41 @@ deviceAuthRouter.post("/token", async (c) => {
 /**
  * Administration du club dans l'app (2026-10-22) : connexion avec le compte
  * du site, réservée aux comptes `club_admin` du club — voir admin-session.ts.
- * Session d'appareil du club exigée en plus (seule l'app de ce club essaie),
- * débit limité par adresse IP.
+ * L'app doit être connectée à ce club (session d'appareil OU compte : depuis
+ * les comptes, l'app n'a plus de session d'appareil), débit limité par IP.
  */
 const passwordAuth = (): PasswordAuth => createAnonSupabaseClient().auth as unknown as PasswordAuth;
 
+async function requireAppProof(c: Context<Env>): Promise<void> {
+  if (await accountFromRequest(c.req)) return;
+  await requireSession(c);
+}
+
+/**
+ * GET …/auth/admin-session/account — l'app connectée avec un compte
+ * `club_admin` de CE club accède à l'administration sans se reconnecter :
+ * elle réutilise le jeton du compte (les routes `/v1/clubs/{clubId}/…`
+ * revérifient le rôle à chaque appel). 403 pour tout autre compte.
+ */
+deviceAuthRouter.get("/admin-session/account", async (c) => {
+  limit(c, "admin-account", 60);
+  const account = await accountFromRequest(c.req);
+  if (!account) throw unauthorized("Connexion avec un compte requise.", "ACCOUNT_REQUIRED");
+  const clubId = c.get("publicClub").id;
+  if (!(await isAccountClubAdmin(c.get("supabase"), clubId, account.id))) throw forbidden("Ce compte n'est pas administrateur de ce club.", "ADMIN_ROLE_REQUIRED");
+  return c.json({ clubId, email: account.email }, 200, NO_STORE);
+});
+
 deviceAuthRouter.post("/admin-session", async (c) => {
   limit(c, "admin-login", 5);
-  await requireSession(c);
+  await requireAppProof(c);
   const body = await parse(CreateAdminSessionDtoSchema, c);
   return c.json(await createAdminSession(c.get("supabase"), passwordAuth(), c.get("publicClub").id, body.email, body.password), 201, NO_STORE);
 });
 
 deviceAuthRouter.post("/admin-session/refresh", async (c) => {
   limit(c, "admin-refresh", 30);
-  await requireSession(c);
+  await requireAppProof(c);
   const body = await parse(RefreshAdminSessionDtoSchema, c);
   return c.json(await refreshAdminSession(c.get("supabase"), passwordAuth(), c.get("publicClub").id, body.refreshToken), 200, NO_STORE);
 });

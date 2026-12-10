@@ -1,7 +1,7 @@
 # Inventaire des routes de l'API
 
 > Fichier **généré** par `npm run docs:routes` (ops/docs/generate-routes-doc.ts) — ne pas modifier à la main.
-> 225 routes montées dans le code, 217 décrites dans le contrat OpenAPI (`/openapi.json`, `/docs`).
+> 226 routes montées dans le code, 218 décrites dans le contrat OpenAPI (`/openapi.json`, `/docs`).
 
 Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits vérifiés par club ; **Public** = sans compte ; **Public (lien perso si action)** = lecture libre, écriture avec le jeton du lien personnel ; **Secret cron** = `CRON_SECRET`.
 
@@ -287,6 +287,7 @@ Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits v
 | Méthode | Route | Accès | Description |
 |---|---|---|---|
 | POST | `/v1/public/clubs/:clubSlug/auth/admin-session` | Compte connecté | Session d'administration (compte club_admin du site), pour les routes /v1/clubs/{clubId}/… |
+| GET | `/v1/public/clubs/:clubSlug/auth/admin-session/account` | Compte connecté | Compte connecté administrateur de ce club : son jeton sert directement aux routes /v1/clubs/{clubId}/… |
 | POST | `/v1/public/clubs/:clubSlug/auth/admin-session/refresh` | Compte connecté | Session d'administration rafraîchie (rôle revérifié) |
 | POST | `/v1/public/clubs/:clubSlug/auth/codes` | Public (lien perso si action) | Code d'autorisation (5 min, usage unique, lié au PKCE) |
 | POST | `/v1/public/clubs/:clubSlug/auth/device-sessions` | Public (lien perso si action) | Session d'appareil (secret affiché une seule fois) |

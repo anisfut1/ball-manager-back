@@ -33,6 +33,7 @@ vi.mock("../../db/client.js", () => ({
 
 const { app } = await import("../../app.js");
 const { pickerClubs } = await import("../../api/v1/index.js");
+const { setAccountVerifierForTests } = await import("../public/credential.js");
 
 const CLUB_A = { id: "aaaaaaaa-0000-0000-0000-000000000000", slug: "club-a", name: "Club A", short_name: null, logo_url: null, accent_color: null, timezone: "Europe/Paris", status: "active" as const, ffbb_club_id: "A1", ffbb_enabled: true, ffbb_next_sync_at: null };
 const CLUB_B = { ...CLUB_A, id: "bbbbbbbb-0000-0000-0000-000000000000", slug: "club-b", name: "Club B", ffbb_club_id: "B1" };
@@ -292,6 +293,37 @@ describe("administration du club dans l'app (compte du site, club_admin seulemen
     state.publicTokens[state.publicTokens.length - 1] = { ...state.publicTokens[state.publicTokens.length - 1]!, licencie_id: "44444444-4444-4444-8444-0000000000b1" } as never;
     const sessionB = await json<{ sessionSecret: string }>(await pub("club-b", "/auth/device-sessions", { method: "POST", body: { tokens: ["token-clubb-0000"], platform: "ios" } }));
     expect((await login(sessionB.sessionSecret, "admin@example.test", "bon-mot-de-passe", "club-b")).status).toBe(403);
+  });
+
+  describe("app connectée avec un compte (plus de session d'appareil)", () => {
+    beforeEach(() =>
+      setAccountVerifierForTests(async (token) => {
+        const userId = token.replace(/^jwt-/, "");
+        if (!["user-admin", "user-coach"].includes(userId)) throw new Error("invalid");
+        return { id: userId, email: `${userId}@example.test`, emailConfirmed: true, sessionId: null };
+      }),
+    );
+    afterEach(() => setAccountVerifierForTests(null));
+
+    it("compte club_admin : accès direct à l'administration, sans reconnexion", async () => {
+      const res = await pub("club-a", "/auth/admin-session/account", { headers: bearer("jwt-user-admin") });
+      expect(res.status).toBe(200);
+      expect(await json(res)).toEqual({ clubId: CLUB_A.id, email: "user-admin@example.test" });
+    });
+
+    it("refus : compte non admin (403), autre club (403), sans compte (401), session d'appareil seule (401)", async () => {
+      expect((await pub("club-a", "/auth/admin-session/account", { headers: bearer("jwt-user-coach") })).status).toBe(403);
+      expect((await pub("club-b", "/auth/admin-session/account", { headers: bearer("jwt-user-admin") })).status).toBe(403);
+      expect((await pub("club-a", "/auth/admin-session/account")).status).toBe(401);
+      const { sessionSecret } = await bootstrap();
+      expect((await pub("club-a", "/auth/admin-session/account", { headers: bearer(sessionSecret) })).status).toBe(401);
+      expect((await pub("club-a", "/auth/admin-session/account", { headers: bearer("jwt-inconnu") })).status).toBe(401);
+    });
+
+    it("connexion admin acceptée avec le compte de l'app à la place de la session d'appareil", async () => {
+      expect((await login("jwt-user-coach", "admin@example.test")).status).toBe(201);
+      expect((await login("jwt-inconnu", "admin@example.test")).status).toBe(401);
+    });
   });
 
   it("rôle retiré : le rafraîchissement est refusé", async () => {
