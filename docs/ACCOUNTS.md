@@ -23,12 +23,49 @@ Tout passe par l'API (aucune clé Supabase dans l'app) :
 | `POST /v1/account/sign-up/verify` | Vérifie le code, confirme l'adresse et ouvre la session. |
 | `POST /v1/account/sign-in` | Email + mot de passe. `EMAIL_NOT_CONFIRMED` tant que le code n'a pas été saisi. |
 | `POST /v1/account/refresh` | Nouveau jeton d'accès. |
+| `POST /v1/account/sign-out` | Ferme la session de ce jeton de rafraîchissement ([Déconnexion](#déconnexion)). |
 | `POST /v1/account/password-reset` | Mot de passe oublié (email avec lien vers `/bienvenue`). |
 
 Le code est envoyé par nos emails (Resend), jamais par l'email Supabase par
 défaut. Il n'est stocké que haché dans `app_metadata`, expire en 30 minutes,
 et 5 essais faux le bloquent. Aucun mot de passe, code ni jeton n'est
 journalisé.
+
+## Déconnexion
+
+`POST /v1/account/sign-out`, corps `{ "refreshToken": "…" }`, sans jeton
+d'accès. Ferme la session de CE jeton, et elle seule : les autres appareils du
+compte restent connectés. Ses notifications push s'arrêtent avec elle.
+
+| Réponse | Sens | Ce que fait l'app |
+|---|---|---|
+| 204 | Session fermée, ou qui n'existait plus. | Efface ses jetons. |
+| 400 `INVALID_REFRESH_TOKEN` | Chaîne que Supabase n'a pas pu émettre. | Efface ses jetons, ne réessaie pas. |
+| 400 `BAD_REQUEST` | Corps invalide. | Corriger la requête. |
+| 429 `RATE_LIMITED` | Trop d'appels (60 par minute et par IP, ou limite de Supabase). | Réessaie plus tard. |
+| 503 `SIGN_OUT_UNAVAILABLE` | Fermeture non confirmée. La réponse peut prendre une trentaine de secondes. | Garde le jeton et réessaie plus tard. |
+
+Selon la réponse de Supabase au rafraîchissement du jeton :
+
+- accepté : `signOut` de portée `local` sur la session obtenue, puis 204 ;
+- `session_not_found`, `refresh_token_not_found` : 204 ;
+- `refresh_token_already_used`, `session_expired` : la fonction
+  `revoke_session_by_refresh_token` supprime la session en base et révoque ses
+  jetons push, puis 204. Si la fonction échoue : 503 ;
+- toute autre erreur : 503 (400 pour `validation_failed`, 429 pour une limite de débit).
+
+Limites :
+
+- Supabase efface au bout d'environ 24 h les jetons de rafraîchissement déjà
+  échangés (format v1). Un jeton plus ancien donne alors
+  `refresh_token_not_found` : la route répond 204 alors que la session peut
+  encore exister. L'app doit envoyer son jeton le plus récent.
+- La fonction cherche le jeton dans `auth.refresh_tokens`. Au format v2 des
+  jetons Supabase, elle ne le trouve pas et ne supprime rien : à revoir avant
+  d'activer ce format.
+
+Mise en production : appliquer la migration
+`20261210090000_revoke_session_by_refresh_token.sql` AVANT de déployer l'API.
 
 ## Rattacher un licencié
 
@@ -81,9 +118,9 @@ l'envoi. Un jeton sans session (enregistré avant) reste envoyable 30 jours
 après son dernier enregistrement. Si cette lecture échoue, la notification
 reste en file et rien n'est envoyé.
 
-Limite : l'app ne ferme pas la session Supabase à la déconnexion, elle retire
-seulement le jeton. Une déconnexion faite hors ligne laisse donc le téléphone
-recevoir (à corriger côté app).
+À la déconnexion, l'app doit appeler `POST /v1/account/sign-out` : retirer
+seulement le jeton push laisse la session ouverte, et une déconnexion faite
+hors ligne laisse alors le téléphone recevoir tant que l'appel n'est pas passé.
 
 ## Suppression
 

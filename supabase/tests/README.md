@@ -122,8 +122,9 @@ createdb scsb_isolation_test
 psql -d scsb_isolation_test -v ON_ERROR_STOP=1 -f supabase/tests/00_local_postgres_shim_before_migrations.sql
 for f in supabase/migrations/*.sql; do
   # emarque_storage_bucket.sql référence storage.buckets (schéma Supabase
-  # Storage, absent d'un Postgres vanilla) : sans objet, à ignorer ici.
-  [[ "$f" == *emarque_storage_bucket* ]] && continue
+  # Storage, absent d'un Postgres vanilla) : sans objet, à ignorer ici, comme
+  # licencie_photos_bucket.sql.
+  [[ "$f" == *_bucket.sql ]] && continue
   psql -d scsb_isolation_test -v ON_ERROR_STOP=1 -f "$f"
 done
 psql -d scsb_isolation_test -v ON_ERROR_STOP=1 -f supabase/tests/01_local_postgres_shim_after_migrations.sql
