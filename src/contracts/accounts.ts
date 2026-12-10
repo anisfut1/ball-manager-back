@@ -19,6 +19,7 @@ export const VerifySignUpDtoSchema = z
   .openapi("VerifySignUpDto");
 export const SignInDtoSchema = z.object({ email: Email, password: z.string().min(1).max(128) }).strict().openapi("SignInDto");
 export const RefreshAccountDtoSchema = z.object({ refreshToken: z.string().min(1).max(2048) }).strict().openapi("RefreshAccountDto");
+export const SignOutAccountDtoSchema = z.object({ refreshToken: z.string().min(1).max(2048) }).strict().openapi("SignOutAccountDto");
 
 export const AccountSessionDtoSchema = z
   .object({
