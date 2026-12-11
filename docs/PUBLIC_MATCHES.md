@@ -56,6 +56,32 @@ soit pas déjà consultable ailleurs.
 - Aucune donnée membre/rôle/FFBB credentials — seulement ce qu'un club
   publierait de toute façon.
 
+## Flux iCal par équipe
+
+`GET /v1/public/clubs/{clubSlug}/teams/{teamId}/calendar.ics` — à abonner dans un agenda
+(Google, Apple, Outlook). Sans compte ; `Authorization` et `X-Personal-Link-Token` sont ignorés.
+
+**Contenu** : les matchs datés de l'équipe depuis 30 jours (J-30), sans borne vers l'avenir,
+200 au plus — mêmes matchs que la liste publique. Les matchs sans date sont omis. Durée fixe
+de 2 h (aucune heure de fin en base). Lieu : le libellé de salle de la liste. `URL` et
+`DESCRIPTION` pointent vers la fiche du match sur le web.
+
+| Statut du match | `STATUS` | Préfixe du titre |
+|---|---|---|
+| `scheduled`, `played` | `CONFIRMED` | aucun |
+| `cancelled` | `CANCELLED` | `[ANNULÉ] ` |
+| `forfeit` | `CANCELLED` | `[FORFAIT] ` |
+| `postponed` | `TENTATIVE` | `[REPORTÉ] ` |
+
+**Cache** : `Cache-Control: public, max-age=900, s-maxage=3600, stale-while-revalidate=86400`.
+Un changement d'horaire peut donc mettre un certain temps à apparaître, auquel s'ajoute le
+rythme de rafraîchissement propre à chaque agenda.
+
+**404 identique** pour un club inconnu ou suspendu, une équipe inconnue, un `teamId` invalide
+ou l'équipe d'un autre club.
+
+**Aucune donnée de personne** : ni joueurs, ni coachs, ni officiels, ni table de marque.
+
 ## Isolation multi-tenant
 
 Comme `public-tables`, toute lecture passe par le client service role
