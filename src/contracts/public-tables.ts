@@ -80,12 +80,14 @@ export const RequestPersonalLinkResultDtoSchema = z
   .object({ sent: z.boolean(), maskedEmail: z.string().nullable(), pendingApproval: z.boolean(), message: z.string() })
   .openapi("RequestPersonalLinkResultDto");
 
-/** Demande de lien en attente (fiche sans adresse), vue par les admins du club. */
+/** Demande de lien en attente (fiche sans adresse, ou adresse différente de la fiche), vue par les admins du club. */
 export const ClaimRequestDtoSchema = z
   .object({
     id: z.string().uuid(),
     licencie: z.object({ id: z.string().uuid(), firstName: z.string(), lastName: z.string() }),
     requestedEmail: z.string().nullable(),
+    /** La fiche a-t-elle déjà une adresse ? Calculé à la lecture ; l'adresse elle-même n'est jamais renvoyée. */
+    licencieHasEmail: z.boolean().openapi({ description: "La fiche a déjà une adresse (jamais renvoyée), calculé à la lecture" }),
     createdAt: z.string(),
     expiresAt: z.string(),
   })
