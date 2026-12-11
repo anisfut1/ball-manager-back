@@ -897,7 +897,7 @@ registry.registerPath({
   security: bearerAuth,
   request: { params: clubAndLicencieParams, body: { content: { "application/json": { schema: UpdateLicencieProfileDtoSchema } } } },
   responses: {
-    200: jsonResponse("Profil mis à jour (champs admin, ou contact/photo si le licencié lui-même)", LicencieDtoSchema),
+    200: jsonResponse("Profil mis à jour (champs admin, ou contact si le licencié lui-même ; photoUrl ignoré)", LicencieDtoSchema),
     ...errorResponses,
     ...validationResponses,
   },

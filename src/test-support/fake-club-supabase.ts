@@ -341,6 +341,11 @@ export interface FakeClubSupabaseState {
   /** Stockage : chemins supprimés par bucket, et erreur à simuler sur `remove`. */
   storageRemovals: { bucket: string; paths: string[] }[];
   storageRemoveError: string | null;
+  /** Envois reçus, appels de signature (un par appel), et échecs de signature à simuler (global ou par chemin). */
+  storageUploads: { bucket: string; path: string; contentType?: string; cacheControl?: string }[];
+  storageSignCalls: { bucket: string; paths: string[]; expiresIn: number }[];
+  storageSignError: string | null;
+  storageSignFailedPaths: string[];
   /** `rpc("delete_licencie_access")` : appels reçus, et échec simulé APRÈS toutes les écritures (la fonction SQL est une transaction : tout est annulé). */
   deleteLicencieAccessCalls: { p_club_id: string; p_licencie_ids: string[] }[];
   deleteLicencieAccessFailure: string | null;
@@ -416,6 +421,10 @@ export function makeFakeClubSupabaseState(overrides: Partial<FakeClubSupabaseSta
     venueClosures: [],
     storageRemovals: [],
     storageRemoveError: null,
+    storageUploads: [],
+    storageSignCalls: [],
+    storageSignError: null,
+    storageSignFailedPaths: [],
     deleteLicencieAccessCalls: [],
     deleteLicencieAccessFailure: null,
     isPlatformAdmin: false,
@@ -1151,6 +1160,24 @@ export function buildFakeClubSupabase(state: FakeClubSupabaseState): any {
           if (state.storageRemoveError) return Promise.resolve({ data: null, error: { message: state.storageRemoveError } });
           state.storageRemovals.push({ bucket, paths: [...paths] });
           return Promise.resolve({ data: [], error: null });
+        },
+        upload(path: string, _content: Buffer, options: { contentType?: string; cacheControl?: string } = {}) {
+          state.storageUploads.push({ bucket, path, contentType: options.contentType, cacheControl: options.cacheControl });
+          return Promise.resolve({ data: { path }, error: null });
+        },
+        getPublicUrl(path: string) {
+          return { data: { publicUrl: `https://fake.supabase.co/storage/v1/object/public/${bucket}/${path}` } };
+        },
+        createSignedUrls(paths: string[], expiresIn: number) {
+          state.storageSignCalls.push({ bucket, paths: [...paths], expiresIn });
+          if (state.storageSignError) return Promise.resolve({ data: null, error: { message: state.storageSignError } });
+          const call = state.storageSignCalls.length;
+          const data = paths.map((path) =>
+            state.storageSignFailedPaths.includes(path)
+              ? { path, signedUrl: null, error: "Object not found" }
+              : { path, signedUrl: `https://fake.supabase.co/storage/v1/object/sign/${bucket}/${path}?token=sig-${call}`, error: null },
+          );
+          return Promise.resolve({ data, error: null });
         },
       }),
     },

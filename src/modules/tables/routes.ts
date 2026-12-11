@@ -6,6 +6,7 @@ import { requireAuth, requireClubMembership, requireAnyClubRole, requireClubRole
 import { createServiceSupabaseClient } from "../../db/client.js";
 import { badRequest, conflict, notFound } from "../../api-error.js";
 import { TableSuggestionsQueryDtoSchema, TableAssignmentsQueryDtoSchema, PutTableAssignmentDtoSchema, TableAssignmentRoleSchema, PutRefereeStatusDtoSchema } from "../../contracts/tables.js";
+import { photoSigner } from "../licencies/photos.js";
 import { assignTableRole, buildTableSuggestions, loadHomeMatchOrThrow, loadTableAssignmentsList, removeTableRole, setRefereeNotNeeded } from "./shared.js";
 
 /**
@@ -52,7 +53,7 @@ matchTablesRouter.get("/table-suggestions", async (c) => {
   const query = TableSuggestionsQueryDtoSchema.safeParse(c.req.query());
   if (!query.success) throw badRequest(query.error.issues.map((i) => i.message).join(" "));
 
-  return c.json(await buildTableSuggestions(supabase, { id: club.id, timezone: club.timezone }, matchId, query.data.role));
+  return c.json(await buildTableSuggestions(supabase, { id: club.id, timezone: club.timezone }, matchId, query.data.role, photoSigner(c, club.id, club.timezone)));
 });
 
 /**
@@ -82,6 +83,7 @@ matchTablesRouter.put("/table-assignments/:role", async (c) => {
   if (!licencie) throw notFound("Licencié introuvable pour ce club.");
 
   const assignment = await assignTableRole({
+    photos: photoSigner(c, club.id, club.timezone),
     readSupabase: supabase,
     clubId: club.id,
     clubTimezone: club.timezone,
@@ -149,7 +151,7 @@ tableAssignmentsRouter.get("/", async (c) => {
   const query = TableAssignmentsQueryDtoSchema.safeParse(c.req.query());
   if (!query.success) throw badRequest(query.error.issues.map((i) => i.message).join(" "));
 
-  const responseMatches = await loadTableAssignmentsList({ supabase, clubId: club.id, clubTimezone: club.timezone, from: query.data.from, to: query.data.to });
+  const responseMatches = await loadTableAssignmentsList({ supabase, clubId: club.id, clubTimezone: club.timezone, from: query.data.from, to: query.data.to, photos: photoSigner(c, club.id, club.timezone) });
 
   return c.json({ matches: responseMatches });
 });

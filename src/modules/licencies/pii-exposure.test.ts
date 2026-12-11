@@ -95,7 +95,7 @@ beforeEach(() => {
         first_name: "Camille",
         last_name: "DURAND",
         team_id: TEAM_1,
-        photo_url: "https://example.test/photo.webp",
+        photo_url: `https://x.supabase.co/storage/v1/object/public/licencie-photos/${CLUB_A.id}/${TARGET_ID}/p.webp`,
         birth_date: SENTINELS.birthDate,
         email: SENTINELS.email,
         phone: SENTINELS.phone,
@@ -118,7 +118,7 @@ describe.each(ACTORS)("$label", (actor) => {
     const body = (await res.json()) as { licencies: Record<string, unknown>[] };
     const target = body.licencies.find((l) => l.id === TARGET_ID)!;
 
-    expect(target).toMatchObject({ firstName: "Camille", lastName: "DURAND", teamId: TEAM_1, photoUrl: "https://example.test/photo.webp" });
+    expect(target).toMatchObject({ firstName: "Camille", lastName: "DURAND", teamId: TEAM_1, photoUrl: SIGNED_PHOTO });
     if (actor.seesPii) {
       for (const sentinel of Object.values(SENTINELS)) expect(raw).toContain(sentinel);
     } else {
@@ -134,7 +134,7 @@ describe.each(ACTORS)("$label", (actor) => {
     const raw = JSON.stringify(await res.clone().json());
     const body = (await res.json()) as { licencie: Record<string, unknown> };
 
-    expect(body.licencie).toMatchObject({ firstName: "Camille", lastName: "DURAND", teamId: TEAM_1, photoUrl: "https://example.test/photo.webp" });
+    expect(body.licencie).toMatchObject({ firstName: "Camille", lastName: "DURAND", teamId: TEAM_1, photoUrl: SIGNED_PHOTO });
     if (actor.seesPii) {
       for (const sentinel of Object.values(SENTINELS)) expect(raw).toContain(sentinel);
     } else {
@@ -143,6 +143,9 @@ describe.each(ACTORS)("$label", (actor) => {
     }
   });
 });
+
+/** La cible est majeure : tout membre du club voit sa photo, par une URL signée. */
+const SIGNED_PHOTO = expect.stringContaining(`/object/sign/licencie-photos/${CLUB_A.id}/${TARGET_ID}/p.webp?token=`);
 
 describe("membre d'un AUTRE club", () => {
   it("reçoit 404 sur la liste et sur la fiche (inchangé)", async () => {

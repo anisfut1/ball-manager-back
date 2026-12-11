@@ -72,12 +72,12 @@ export async function loadTableLeaderboard(supabase: DbClient, clubId: string, n
   const [{ data: matches }, { data: licencies }] = await Promise.all([
     matchIds.length ? supabase.from("matches").select("id, match_datetime").eq("club_id", clubId).in("id", matchIds) : Promise.resolve({ data: [] as { id: string; match_datetime: string | null }[] }),
     licencieIds.length
-      ? supabase.from("licencies").select("id, first_name, last_name, photo_url").eq("club_id", clubId).in("id", licencieIds)
-      : Promise.resolve({ data: [] as { id: string; first_name: string; last_name: string; photo_url: string | null }[] }),
+      ? supabase.from("licencies").select("id, first_name, last_name").eq("club_id", clubId).in("id", licencieIds)
+      : Promise.resolve({ data: [] as { id: string; first_name: string; last_name: string }[] }),
   ]);
 
   const dateByMatchId = new Map((matches ?? []).map((m) => [m.id, m.match_datetime as string | null]));
-  const people = new Map((licencies ?? []).map((l) => [l.id, { id: l.id, firstName: l.first_name, lastName: l.last_name, photoUrl: l.photo_url ?? null }]));
+  const people = new Map((licencies ?? []).map((l) => [l.id, { id: l.id, firstName: l.first_name, lastName: l.last_name, photoUrl: null }]));
   const assignments: LeaderboardAssignment[] = (rows ?? []).flatMap((r) => {
     const date = dateByMatchId.get(r.match_id);
     return date ? [{ licencieId: r.licencie_id, role: r.role as TableAssignmentRole, matchDatetime: date }] : [];

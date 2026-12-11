@@ -10,6 +10,7 @@ import { generateOpenApiDocument } from "./openapi.js";
 import { logError } from "./logger.js";
 import { requestBodyLimit } from "./security/body-limit.js";
 import { securityHeaders } from "./security/headers.js";
+import { signedPhotosNoStore } from "./modules/licencies/photos.js";
 import { isProductionDeployment } from "./security/runtime-env.js";
 
 export const app = new Hono<AppEnv>();
@@ -35,6 +36,9 @@ app.use(
 
 /** En-têtes de sécurité (S-12a), après CORS pour ne jamais écraser ses en-têtes. */
 app.use("*", securityHeaders);
+
+/** `private, no-store` sur toute réponse qui contient une URL de photo signée. */
+app.use("*", signedPhotosNoStore);
 
 /** Taille des corps (S-12b) : avant toute lecture du corps ; 413 en JSON, avec les en-têtes CORS posés plus haut. */
 app.use("*", requestBodyLimit());

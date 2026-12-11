@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import type { DbClient } from "../../db/client.js";
 import { badRequest, notFound } from "../../api-error.js";
 import { resolvePublicClub, type PublicClub } from "../public/club-resolver.js";
+import { attachPhotos, photoSigner } from "../licencies/photos.js";
 import { loadPublicPlayerProfile } from "./shared.js";
 import { isClubViewer, loadAdultIds, setExposureHeaders } from "../public/viewer.js";
 import { reduceIdentity } from "../public/reduce.js";
@@ -40,7 +41,10 @@ publicPlayersRouter.get("/:licencieId", async (c) => {
   if (!viewer && !(await loadAdultIds(db, club.id, [licencieId], club.timezone)).has(licencieId)) throw notFound("Joueur introuvable.");
 
   const profile = await loadPublicPlayerProfile(db, club.id, licencieId);
-  if (viewer) return c.json(profile);
+  if (viewer) {
+    await attachPhotos(photoSigner(c, club.id, club.timezone), [profile.player]);
+    return c.json(profile);
+  }
   const { firstName, lastName } = reduceIdentity(profile.player.firstName, profile.player.lastName);
   return c.json({ ...profile, player: { ...profile.player, firstName, lastName: lastName ?? "", photoUrl: null } });
 });

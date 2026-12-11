@@ -8,6 +8,7 @@ import { createDerogationForClub } from "../derogations/create-derogation.js";
 import { createServiceSupabaseClient } from "../../db/client.js";
 import { compareDerogationDateDepot } from "../../integrations/fbi/derogation-row.js";
 import { checkDerogationForMatchSync } from "../derogations/check-derogation-sync.js";
+import { photoSigner } from "../licencies/photos.js";
 import { listMatchesForClub, loadMatchDetails, resolveDerogationStatus } from "./shared.js";
 
 export const matchesRouter = new Hono<AppEnv>();
@@ -32,7 +33,7 @@ matchesRouter.get("/:matchId", async (c) => {
   const matchId = c.req.param("matchId");
   if (!matchId) throw badRequest("Paramètre de route :matchId manquant.");
 
-  const dto = await loadMatchDetails(c.get("supabase"), c.get("club").club, matchId, { includePhotos: true });
+  const dto = await loadMatchDetails(c.get("supabase"), c.get("club").club, matchId, { photos: photoSigner(c, c.get("club").club.id, c.get("club").club.timezone) });
   return c.json(dto);
 });
 

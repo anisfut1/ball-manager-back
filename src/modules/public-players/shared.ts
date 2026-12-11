@@ -82,7 +82,7 @@ export function summarizePlayedMatches(played: PlayedMatchInput[]): Pick<PublicP
 export async function loadPublicPlayerProfile(supabase: DbClient, clubId: string, licencieId: string, now: Date = new Date()): Promise<PublicPlayerProfileDto> {
   const { data: licencie } = await supabase
     .from("licencies")
-    .select("id, first_name, last_name, photo_url, category_label, sexe, team_id, coached_team_ids")
+    .select("id, first_name, last_name, category_label, sexe, team_id, coached_team_ids")
     .eq("id", licencieId)
     .eq("club_id", clubId)
     .maybeSingle();
@@ -176,7 +176,8 @@ export async function loadPublicPlayerProfile(supabase: DbClient, clubId: string
       id: licencie.id,
       firstName: licencie.first_name,
       lastName: licencie.last_name,
-      photoUrl: licencie.photo_url,
+      // Complétée par la route selon le demandeur (`attachPhotos`).
+      photoUrl: null,
       categoryLabel: licencie.category_label,
       sexe: licencie.sexe === "M" || licencie.sexe === "F" ? licencie.sexe : null,
     },

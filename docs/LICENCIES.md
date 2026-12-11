@@ -89,8 +89,8 @@ indépendamment de toute IO) :
 - **`club_admin`** : tous les champs (identité, licence, statut actif,
   contact, photo).
 - **Le·la licencié·e lui/elle-même** (rattaché·e via
-  `club_memberships.licencie_id`) : **uniquement** `photoUrl`/`email`/
-  `phone` — jamais son propre nom, sa date de naissance, son numéro de
+  `club_memberships.licencie_id`) : **uniquement** `email`/`phone`
+  (et la photo, par les routes dédiées) — jamais son propre nom, sa date de naissance, son numéro de
   licence ou son statut actif/inactif. L'identité d'un licencié est ce
   qui relie ses statistiques à travers les matchs (et, pour la licence,
   ce qui a permis l'auto-provisionnement lui-même) — jamais laissée à la
@@ -112,9 +112,47 @@ JWT du licencié serait de toute façon rejeté par la RLS — la restriction
 de champs n'existe donc QUE dans ce endpoint applicatif, jamais comme un
 filet de sécurité optionnel.
 
-`photoUrl` suit exactement la même convention que `ClubDto.logoUrl`
-(`modules/clubs/routes.ts`) : une simple URL validée, jamais un pipeline
-d'upload de fichier dans ce backend.
+`photoUrl` reste accepté par le contrat (le web le renvoie à chaque
+enregistrement) mais il est **ignoré**, `null` compris. La photo se pose par
+`POST …/photo` et se retire par `DELETE …/photo` (admin du club, ou la
+personne elle-même).
+
+## Photos : qui les voit
+
+Seul point de sortie : `src/modules/licencies/photos.ts`. Les réponses sont
+construites avec `photoUrl: null`, puis complétées selon le demandeur ; aucune
+route ne recopie `licencies.photo_url`. Une nouvelle route qui renvoie une
+photo passe par `attachPhotos` et s'ajoute à `photo-routes.test.ts`.
+
+| Demandeur | Photo d'un majeur | Photo d'un mineur (ou âge inconnu) |
+|---|---|---|
+| Anonyme, compte avec un seul lien non validé | non | non |
+| Membre du club ou visiteur reconnu | oui | seulement s'il entre dans un cas ci-dessous |
+| Admin du club (rôle `club_admin`, fiche `public_admin` ou rattachée à un compte admin) | oui | oui |
+| Compte, appareil ou lien personnel lié à la fiche | oui | oui |
+| Joueur ou parent d'une fiche active de la même équipe (`team_id`) | oui | oui |
+| Coach de l'équipe : `coached_team_ids` d'une fiche `public_coach`, ou rôle `coach` du compte (sans équipe précisée : toutes) | oui | oui |
+
+- Toutes les preuves de la requête comptent (pas seulement la personne choisie
+  par `X-BM-As`) : un parent voit les équipes de tous ses enfants.
+- Mineur sans équipe : admins et comptes liés seulement. Seul `team_id`
+  compte : un match joué dans une autre équipe ne l'ouvre pas à celle-ci.
+- Correspondant, responsable tables et coordinateur n'ont pas de droit
+  particulier.
+- Âge : même règle que l'exposition publique (`modules/public/age.ts`).
+
+### URL signées
+
+- Valables **1 h** ; resservies par l'instance tant qu'il leur reste plus de
+  30 min ; signées en un lot par réponse.
+- Seul un chemin `{clubId}/{licencieId}/…` correspondant à la fiche est signé.
+  `photo_url` contient ce chemin (envois récents) ou l'URL publique complète
+  (anciens). Toute autre valeur donne `null`.
+- Signature impossible : `null`, jamais une erreur ni l'URL publique.
+- Une réponse qui contient une URL signée porte `Cache-Control: private, no-store`.
+- Ni URL signée ni jeton dans les journaux.
+- Le bucket `licencie-photos` est encore public : tant qu'il le reste, une
+  ancienne URL publique continue de fonctionner.
 
 ## Frontend (ball-manager-web)
 
@@ -144,8 +182,8 @@ d'upload de fichier dans ce backend.
 - Pas d'auto-provisionnement pour les entraîneurs (`match_coaches`),
   demande explicitement scopée aux joueurs ("associer chaque JOUEUR à sa
   licence") — même mécanisme trivialement extensible si demandé.
-- Pas d'upload de photo (URL uniquement, voir plus haut) ni de pipeline de
-  recadrage/redimensionnement.
+- Pas de recadrage ni de redimensionnement des photos côté back : le
+  navigateur les compresse avant l'envoi.
 
 ## Import en masse depuis un export FBI — "ajoute les tous stp"
 

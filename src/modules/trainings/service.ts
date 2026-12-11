@@ -12,6 +12,7 @@ import { formatTeamNameWithGender } from "../../util/team-name.js";
 import { localDateKey } from "../../util/timezone.js";
 import { blankToNull } from "../club-venues/address.js";
 import { generateOccurrences, localToUtc } from "./recurrence.js";
+import { attachPhotos, type PhotoSigner } from "../licencies/photos.js";
 import { notifyTrainingChange } from "../push/hooks.js";
 
 /**
@@ -29,6 +30,8 @@ export interface TrainingActor {
 }
 
 export interface TrainingCtx {
+  /** Photos selon le demandeur de la requête (voir modules/licencies/photos.ts). */
+  photos: PhotoSigner;
   db: DbClient;
   clubId: string;
   timezone: string;
@@ -123,14 +126,14 @@ function location(venueMap: Map<string, { name: string; address: string | null }
  * (`team_id`), SAUF ceux qui coachent cette équipe (retour du club,
  * 2026-10-10 : « faut pas demander au coach s'il est dispo à l'entraînement »).
  */
-async function rosters(ctx: TrainingCtx, teamIds: string[]): Promise<Map<string, { id: string; first_name: string; last_name: string; photo_url: string | null }[]>> {
-  const out = new Map<string, { id: string; first_name: string; last_name: string; photo_url: string | null }[]>();
+async function rosters(ctx: TrainingCtx, teamIds: string[]): Promise<Map<string, { id: string; first_name: string; last_name: string }[]>> {
+  const out = new Map<string, { id: string; first_name: string; last_name: string }[]>();
   if (teamIds.length === 0) return out;
-  const { data } = await ctx.db.from("licencies").select("id, first_name, last_name, photo_url, team_id, public_coach, coached_team_ids").eq("club_id", ctx.clubId).eq("active", true).in("team_id", teamIds);
+  const { data } = await ctx.db.from("licencies").select("id, first_name, last_name, team_id, public_coach, coached_team_ids").eq("club_id", ctx.clubId).eq("active", true).in("team_id", teamIds);
   for (const l of data ?? []) {
     if (!l.team_id) continue;
     if (coachesTeam(l, l.team_id)) continue;
-    out.set(l.team_id, [...(out.get(l.team_id) ?? []), { id: l.id, first_name: l.first_name, last_name: l.last_name, photo_url: l.photo_url ?? null }]);
+    out.set(l.team_id, [...(out.get(l.team_id) ?? []), { id: l.id, first_name: l.first_name, last_name: l.last_name }]);
   }
   return out;
 }
@@ -399,9 +402,10 @@ export async function occurrenceDetail(ctx: TrainingCtx, occurrenceId: string) {
   const roster = (rosterMap.get(occurrence.team_id) ?? [])
     .map((l) => {
       const r = byLicencie.get(l.id);
-      return { licencie: { id: l.id, firstName: l.first_name, lastName: l.last_name, photoUrl: l.photo_url }, response: r?.response ?? null, respondedAt: r?.responded_at ?? null, attendance: markOf.get(l.id) ?? null };
+      return { licencie: { id: l.id, firstName: l.first_name, lastName: l.last_name, photoUrl: null as string | null }, response: r?.response ?? null, respondedAt: r?.responded_at ?? null, attendance: markOf.get(l.id) ?? null };
     })
     .sort((a, b) => (a.response ? order[a.response]! : 3) - (b.response ? order[b.response]! : 3) || a.licencie.lastName.localeCompare(b.licencie.lastName, "fr"));
+  await attachPhotos(ctx.photos, roster.map((entry) => entry.licencie));
   return { training: training!, roster };
 }
 

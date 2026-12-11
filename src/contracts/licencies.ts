@@ -122,6 +122,10 @@ export type LicencieProfileDto = z.infer<typeof LicencieProfileDtoSchema>;
  *   autorisée pour l'appelant est REJETÉ (400), jamais silencieusement
  *   ignoré — évite qu'un appelant croie avoir modifié un champ qui ne l'a
  *   pas été.
+ *
+ * Exception : `photoUrl` reste accepté (le web déployé l'envoie) mais n'a
+ * AUCUN effet — la réponse d'une lecture contient une URL signée temporaire,
+ * à ne jamais réenregistrer. Voir `POST` / `DELETE …/photo`.
  */
 export const UpdateLicencieProfileDtoSchema = z
   .object({

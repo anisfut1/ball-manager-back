@@ -1,3 +1,4 @@
+import { attachPhotos } from "../licencies/photos.js";
 import { badRequest, conflict, forbidden, notFound } from "../../api-error.js";
 import type {
   AvailabilityCountsDto,
@@ -71,7 +72,6 @@ export interface RosterEntry {
   id: string;
   first_name: string;
   last_name: string;
-  photo_url: string | null;
   birth_date: string | null;
 }
 
@@ -144,7 +144,7 @@ export async function toMatchDtos(ctx: TrainingCtx, matches: MatchRow[]): Promis
 
 /** Effectif du match : joueurs de l'équipe, sans ceux qui la coachent (retour du club, 2026-10-10 : « le coach n'a pas besoin de confirmer sa dispo au match »). */
 export async function roster(ctx: TrainingCtx, teamId: string): Promise<RosterEntry[]> {
-  const { data } = await ctx.db.from("licencies").select("id, first_name, last_name, photo_url, birth_date, public_coach, coached_team_ids").eq("club_id", ctx.clubId).eq("active", true).eq("team_id", teamId);
+  const { data } = await ctx.db.from("licencies").select("id, first_name, last_name, birth_date, public_coach, coached_team_ids").eq("club_id", ctx.clubId).eq("active", true).eq("team_id", teamId);
   return ((data ?? []) as (RosterEntry & { public_coach?: boolean; coached_team_ids?: string[] })[]).filter((l) => !coachesTeam(l, teamId)).sort((a, b) => a.last_name.localeCompare(b.last_name, "fr") || a.first_name.localeCompare(b.first_name, "fr"));
 }
 
@@ -205,7 +205,7 @@ function effectiveMeetingPoint(draftPoint: string | null, match: TeamLifeMatchDt
   return match.isHome !== false ? match.venueName : null;
 }
 
-export const licRef = (l: RosterEntry) => ({ id: l.id, firstName: l.first_name, lastName: l.last_name, photoUrl: l.photo_url ?? null });
+export const licRef = (l: RosterEntry) => ({ id: l.id, firstName: l.first_name, lastName: l.last_name, photoUrl: null as string | null });
 
 // ─── Écran coach ─────────────────────────────────────────────────────────────
 
@@ -232,7 +232,7 @@ export async function matchTeamLife(ctx: TrainingCtx, matchId: string): Promise<
     // Un convoqué qui aurait quitté l'équipe reste visible (nom chargé à part).
     const missing = recipients.filter((r) => !byId.has(r.licencie_id)).map((r) => r.licencie_id);
     if (missing.length) {
-      const { data } = await ctx.db.from("licencies").select("id, first_name, last_name, photo_url, birth_date").eq("club_id", ctx.clubId).in("id", missing);
+      const { data } = await ctx.db.from("licencies").select("id, first_name, last_name, birth_date").eq("club_id", ctx.clubId).in("id", missing);
       for (const l of (data ?? []) as RosterEntry[]) byId.set(l.id, l);
     }
     const sentIds = new Set(recipients.map((r) => r.licencie_id));
@@ -263,11 +263,19 @@ export async function matchTeamLife(ctx: TrainingCtx, matchId: string): Promise<
     };
   }
 
+  const laundry = await laundryOf(ctx, match);
+  // Toutes les photos de l'écran, en un seul lot.
+  await attachPhotos(ctx.photos, [
+    ...availabilityRoster.map((entry) => entry.licencie),
+    ...(convocationDto?.recipients.map((entry) => entry.licencie) ?? []),
+    ...(laundry.assignee ? [laundry.assignee.licencie] : []),
+  ]);
+
   return {
     match: dto,
     canManage: true,
     matchClosed: isMatchClosed(match),
-    laundry: await laundryOf(ctx, match),
+    laundry,
     availability: {
       openedAt: request?.opened_at ?? null,
       remindedAt: request?.reminded_at ?? null,
@@ -438,7 +446,7 @@ async function prepare(ctx: TrainingCtx, matchId: string): Promise<Prepared> {
   const dto = (await toMatchDtos(ctx, [match])).get(match.id)!;
   const convocation = await ensureConvocation(ctx, match);
   const ids = convocation.draft_licencie_ids ?? [];
-  const { data } = ids.length ? await ctx.db.from("licencies").select("id, first_name, last_name, photo_url, birth_date").eq("club_id", ctx.clubId).in("id", ids) : { data: [] };
+  const { data } = ids.length ? await ctx.db.from("licencies").select("id, first_name, last_name, birth_date").eq("club_id", ctx.clubId).in("id", ids) : { data: [] };
   const selected = ((data ?? []) as RosterEntry[]).sort((a, b) => a.last_name.localeCompare(b.last_name, "fr"));
 
   const meetingPoint = effectiveMeetingPoint(convocation.draft_meeting_point, dto);

@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import type { AppEnv } from "../../auth/context.js";
 import { requireAuth, requireClubMembership } from "../../auth/middleware.js";
 import { createServiceSupabaseClient, type DbClient } from "../../db/client.js";
@@ -26,6 +26,7 @@ import { autoAssignTeamsForClub } from "./auto-assign-teams.js";
 import { LICENCIE_PHOTO_TYPES, MAX_LICENCIE_PHOTO_BYTES, removeStoredLicenciePhoto, storedPhotoPath, uploadLicenciePhoto, type LicenciePhotoType } from "../../storage/licencie-photos.js";
 import { logError } from "../../logger.js";
 import { actorFromAccount } from "../trainings/actor.js";
+import { attachPhotos, photoSigner } from "./photos.js";
 import { buildLicencieViewer, redactLicencieForViewer } from "./redact.js";
 import { LICENCIE_PUBLIC_COLUMNS, loadSensitiveFields, pickPublicFields, sensitiveOrNull, type PublicLicencieRow } from "./read.js";
 
@@ -33,6 +34,18 @@ export const licenciesRouter = new Hono<AppEnv>();
 
 licenciesRouter.use("*", requireAuth);
 licenciesRouter.use("*", requireClubMembership);
+
+/** Ajoute à des fiches les photos que le demandeur a le droit de voir. */
+async function withPhotos<T extends LicencieDto>(c: Context, club: { id: string; timezone: string }, licencies: T[]): Promise<T[]> {
+  await attachPhotos(photoSigner(c, club.id, club.timezone), licencies);
+  return licencies;
+}
+
+/** Une seule fiche, avec sa photo. */
+async function withPhoto(c: Context, club: { id: string; timezone: string }, row: LicencieRow): Promise<LicencieDto> {
+  const [dto] = await withPhotos(c, club, [mapLicencieRow(row)]);
+  return dto!;
+}
 
 const LICENCIE_COLUMNS = "id, club_id, first_name, last_name, license_number, birth_date, email, phone, photo_url, team_id, active, ffbb_licence_id, category_label, sexe, public_admin, public_coach, public_coordinator, coached_team_ids";
 
@@ -76,7 +89,8 @@ function mapLicencieRow(row: LicencieRow): LicencieDto {
     birthDate: row.birth_date,
     email: row.email,
     phone: row.phone,
-    photoUrl: row.photo_url,
+    // Complétée par `attachPhotos` (URL signée selon le demandeur), jamais recopiée de la base.
+    photoUrl: null,
     teamId: row.team_id,
     active: row.active,
     ffbbLicenceId: row.ffbb_licence_id,
@@ -120,6 +134,7 @@ licenciesRouter.get("/", async (c) => {
   const publicRows = ((data ?? []) as PublicLicencieRow[]).map(pickPublicFields);
   const sensitive = await loadSensitiveFields(club.id, publicRows, viewer);
   const licencies: LicencieDto[] = publicRows.map((row) => redactLicencieForViewer(mapLicencieRow({ ...row, ...sensitiveOrNull(sensitive, row.id) }), viewer));
+  await withPhotos(c, club, licencies);
   return c.json({ licencies } satisfies LicenciesListDto);
 });
 
@@ -206,7 +221,7 @@ licenciesRouter.get("/:licencieId", async (c) => {
     .sort((a, b) => (b.matchDatetime ?? "").localeCompare(a.matchDatetime ?? ""));
 
   const dto: LicencieProfileDto = {
-    licencie: redactLicencieForViewer(mapLicencieRow(licencieRow), viewer),
+    licencie: redactLicencieForViewer(await withPhoto(c, club, licencieRow), viewer),
     canEdit,
     isSelf,
     matches,
@@ -265,7 +280,6 @@ licenciesRouter.patch("/:licencieId/profile", async (c) => {
   }
 
   const patch: Partial<{
-    photo_url: string | null;
     email: string | null;
     phone: string | null;
     first_name: string;
@@ -279,7 +293,8 @@ licenciesRouter.patch("/:licencieId/profile", async (c) => {
     public_coordinator: boolean;
     coached_team_ids: string[];
   }> = {};
-  if (parsed.data.photoUrl !== undefined) patch.photo_url = parsed.data.photoUrl;
+  // `photoUrl` est accepté (le web le renvoie à chaque enregistrement) mais ignoré, `null` compris :
+  // la photo se pose par `POST …/photo` et se retire par `DELETE …/photo`.
   if (parsed.data.email !== undefined) patch.email = parsed.data.email;
   if (parsed.data.phone !== undefined) patch.phone = parsed.data.phone;
   if (parsed.data.firstName !== undefined) patch.first_name = parsed.data.firstName;
@@ -293,12 +308,12 @@ licenciesRouter.patch("/:licencieId/profile", async (c) => {
   if (parsed.data.publicCoordinator !== undefined) patch.public_coordinator = parsed.data.publicCoordinator;
   if (parsed.data.coachedTeamIds !== undefined) patch.coached_team_ids = await validateClubTeamIds(serviceSupabase, club.id, parsed.data.coachedTeamIds);
 
-  if (Object.keys(patch).length === 0) return c.json(mapLicencieRow(existing));
+  if (Object.keys(patch).length === 0) return c.json(await withPhoto(c, club, existing));
 
   const { data, error } = await serviceSupabase.from("licencies").update(patch).eq("id", licencieId).select(LICENCIE_COLUMNS).single();
   if (error) throw new Error(`Mise à jour du profil du licencié échouée : ${error.message}`);
 
-  return c.json(mapLicencieRow(data));
+  return c.json(await withPhoto(c, club, data));
 });
 
 /**
@@ -319,20 +334,22 @@ licenciesRouter.post("/:licencieId/photo", async (c) => {
   if (content.length === 0) throw badRequest("Photo illisible.");
   if (content.length > MAX_LICENCIE_PHOTO_BYTES) throw badRequest("Photo trop lourde (512 Ko maximum après compression).");
 
-  const url = await uploadLicenciePhoto(serviceSupabase, club.id, licencie.id, content, contentType as LicenciePhotoType);
-  const { data, error } = await serviceSupabase.from("licencies").update({ photo_url: url }).eq("id", licencie.id).eq("club_id", club.id).select(LICENCIE_COLUMNS).single();
+  const previousPhoto = licencie.photo_url;
+  const path = await uploadLicenciePhoto(serviceSupabase, club.id, licencie.id, content, contentType as LicenciePhotoType);
+  const { data, error } = await serviceSupabase.from("licencies").update({ photo_url: path }).eq("id", licencie.id).eq("club_id", club.id).select(LICENCIE_COLUMNS).single();
   if (error) throw new Error(`Mise à jour de la photo échouée : ${error.message}`);
-  await removeStoredLicenciePhoto(serviceSupabase, licencie.photo_url, club.id).catch(() => undefined);
-  return c.json(mapLicencieRow(data));
+  await removeStoredLicenciePhoto(serviceSupabase, previousPhoto, club.id).catch(() => undefined);
+  return c.json(await withPhoto(c, club, data));
 });
 
 /** DELETE /v1/clubs/:clubId/licencies/:licencieId/photo — retire la photo de la fiche (et le fichier stocké s'il vient de nous). */
 licenciesRouter.delete("/:licencieId/photo", async (c) => {
   const { club, licencie, serviceSupabase } = await photoEditContext(c);
+  const previousPhoto = licencie.photo_url;
   const { data, error } = await serviceSupabase.from("licencies").update({ photo_url: null }).eq("id", licencie.id).eq("club_id", club.id).select(LICENCIE_COLUMNS).single();
   if (error) throw new Error(`Suppression de la photo échouée : ${error.message}`);
-  await removeStoredLicenciePhoto(serviceSupabase, licencie.photo_url, club.id).catch(() => undefined);
-  return c.json(mapLicencieRow(data));
+  await removeStoredLicenciePhoto(serviceSupabase, previousPhoto, club.id).catch(() => undefined);
+  return c.json(await withPhoto(c, club, data));
 });
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

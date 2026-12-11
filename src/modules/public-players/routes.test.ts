@@ -38,7 +38,7 @@ const PLAYER: FakeLicencieRow = {
   birth_date: "2011-04-02",
   email: "lea@example.test",
   phone: "0600000000",
-  photo_url: "https://example.test/lea.webp",
+  photo_url: `https://x.supabase.co/storage/v1/object/public/licencie-photos/${CLUB_A.id}/22222222-2222-4222-8222-222222222222/p.webp`,
   team_id: TEAM.id,
   active: true,
   category_label: "U15",
@@ -79,7 +79,7 @@ describe("GET /v1/public/clubs/:clubSlug/players/:licencieId", () => {
     const res = await app.request(`/v1/public/clubs/club-a/players/${PLAYER.id}`, { headers: MEMBER_HEADERS });
     expect(res.status).toBe(200);
     const body = await res.json();
-    expect(body.player).toEqual({ id: PLAYER.id, firstName: "Léa", lastName: "Martin", photoUrl: "https://example.test/lea.webp", categoryLabel: "U15", sexe: "F" });
+    expect(body.player).toEqual({ id: PLAYER.id, firstName: "Léa", lastName: "Martin", photoUrl: expect.stringContaining(`/object/sign/licencie-photos/${CLUB_A.id}/${PLAYER.id}/p.webp?token=`), categoryLabel: "U15", sexe: "F" });
     expect(body.teams).toEqual([{ id: TEAM.id, name: "U15 (F)", relation: "PLAYER" }]);
     expect(body.nextMatch).toMatchObject({ matchId: NEXT.id, opponentName: "AGDE", isHome: false });
     const raw = JSON.stringify(body);

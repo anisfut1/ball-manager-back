@@ -85,6 +85,8 @@ et `GET /table-leaderboard`. Elles distinguent deux cas (`isClubViewer`, `src/mo
 
 `X-BM-As` seul ne prouve rien. Un jeton absent, invalide, expiré ou d'un autre club donne la version anonyme (jamais un 401).
 
+Les photos des personnes reconnues dépendent en plus de l'âge et de l'équipe : voir [LICENCIES.md](LICENCIES.md#photos--qui-les-voit).
+
 **Anonyme** : chaque personne est réduite à `firstName` + initiale (`lastName: "M."`), `photoUrl: null`.
 - `licencieId` / `id` : conservé pour un majeur, `null` pour un mineur ou un âge inconnu (adversaires inclus).
   Majeur = `birth_date` connue et 18 ans révolus (fuseau du club) ; `birth_date` n'est jamais renvoyée.
