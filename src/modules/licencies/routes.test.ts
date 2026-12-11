@@ -145,15 +145,14 @@ describe("PATCH /v1/clubs/:clubId/licencies/:licencieId/profile — permissions"
     expect(body).toMatchObject({ lastName: "NOUVEAU-NOM", active: false });
   });
 
-  it("le licencié lui-même peut modifier sa photo/son contact", async () => {
+  it("le licencié lui-même peut modifier son contact ; `photoUrl` est ignoré", async () => {
     currentUserId = "user-player";
     state.licencies = [licencie({ id: "licencie-self" })];
 
-    const res = await request("/licencie-self/profile", { method: "PATCH", body: JSON.stringify({ photoUrl: "https://example.com/moi.jpg" }) });
+    const res = await request("/licencie-self/profile", { method: "PATCH", body: JSON.stringify({ photoUrl: "https://example.com/moi.jpg", phone: "0600000000" }) });
     expect(res.status).toBe(200);
     const body = (await res.json()) as { photoUrl: string | null };
-    // Enregistrée telle quelle, mais jamais recopiée dans la réponse : une URL externe n'est pas signée.
-    expect(state.licencies[0]!.photo_url).toBe("https://example.com/moi.jpg");
+    expect(state.licencies[0]).toMatchObject({ phone: "0600000000", photo_url: null });
     expect(body.photoUrl).toBeNull();
   });
 

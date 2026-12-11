@@ -280,7 +280,6 @@ licenciesRouter.patch("/:licencieId/profile", async (c) => {
   }
 
   const patch: Partial<{
-    photo_url: string | null;
     email: string | null;
     phone: string | null;
     first_name: string;
@@ -294,7 +293,8 @@ licenciesRouter.patch("/:licencieId/profile", async (c) => {
     public_coordinator: boolean;
     coached_team_ids: string[];
   }> = {};
-  if (parsed.data.photoUrl !== undefined) patch.photo_url = parsed.data.photoUrl;
+  // `photoUrl` est accepté (le web le renvoie à chaque enregistrement) mais ignoré, `null` compris :
+  // la photo se pose par `POST …/photo` et se retire par `DELETE …/photo`.
   if (parsed.data.email !== undefined) patch.email = parsed.data.email;
   if (parsed.data.phone !== undefined) patch.phone = parsed.data.phone;
   if (parsed.data.firstName !== undefined) patch.first_name = parsed.data.firstName;

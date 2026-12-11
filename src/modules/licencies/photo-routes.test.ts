@@ -178,3 +178,14 @@ describe("signature par lot", () => {
     expect(state.storageSignCalls).toHaveLength(1);
   });
 });
+describe("PATCH …/profile : photoUrl ignoré", () => {
+  it.each([
+    ["une URL quelconque", "https://example.test/autre.webp"],
+    ["une URL signée", "https://x.supabase.co/storage/v1/object/sign/licencie-photos/a/b/c.webp?token=abc"],
+    ["null", null],
+  ])("%s : aucun effet en base", async (_label, photoUrl) => {
+    const res = await call(`${admin}/licencies/${KID}/profile`, { account: "admin" }, "PATCH", { photoUrl, phone: "0600000001" });
+    expect(res.status).toBe(200);
+    expect(state.licencies.find((l) => l.id === KID)).toMatchObject({ photo_url: stored(KID), phone: "0600000001" });
+  });
+});
