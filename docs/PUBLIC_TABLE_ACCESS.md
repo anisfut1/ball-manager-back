@@ -29,35 +29,40 @@ email** (`POST .../licencies/:licencieId/request-link`, retour du club,
 2026-10-01 : "il va chercher son nom, il va mettre son mail... un bouton
 qui renvoie vers son lien avec token. On va faire ça avec Resend").
 
-Cette demande **mint un jeton personnel secret** à haute entropie
-(32 octets aléatoires) et l'envoie **uniquement par email** (Resend, HTML
-avec un bouton "Ouvrir mon espace" + le lien en texte) : le jeton n'est
-**jamais** dans la réponse HTTP, seule `maskedEmail` (`c***@gmail.com`)
-l'est. Seul son hash SHA-256 est stocké (`licencie_public_tokens.token_hash`),
-jamais le jeton en clair (même précaution que `fbi_credentials`, voir
-`docs/MULTI_TENANCY.md`).
+**La réponse est toujours la même** (`202`, même corps, message « Si la
+demande est recevable, un e-mail sera envoyé ou le club la validera. ») : elle
+ne dit ni si la fiche existe, ni si une adresse est connue. Les seuls autres
+refus ne dépendent pas de la fiche : `400` (corps invalide), `503
+EMAIL_NOT_CONFIGURED`, `429 RATE_LIMITED` (5 demandes par heure et par IP, 20
+par heure et par club).
 
-Adresse de destination :
+Un lien émis est un **jeton personnel secret** à haute entropie (32 octets
+aléatoires), envoyé **uniquement par email** (Resend) : jamais dans la réponse
+HTTP. Seul son hash SHA-256 sert à l'authentifier
+(`licencie_public_tokens.token_hash`), même précaution que `fbi_credentials`
+(voir `docs/MULTI_TENANCY.md`).
+
+Ce qui se passe derrière la réponse :
 
 - **Adresse déjà connue** (`licencies.email`, ou celle du lien actif) →
-  l'email part TOUJOURS à cette adresse, l'adresse saisie est ignorée.
-  C'est aussi le "lien perdu ?" : redemander renvoie un nouveau lien au
-  même endroit.
-- **Aucune adresse connue, nom encore libre** → l'adresse saisie est
-  exigée (`400 EMAIL_REQUIRED` sinon), puis enregistrée dans
-  `licencies.email` **après** un envoi réussi (jamais l'écrasement d'une
-  adresse existante — un·e admin la corrige depuis la fiche du licencié).
-- **Aucune adresse connue mais nom déjà choisi** (ancien flux, lien
-  affiché à l'écran) → `409 ALREADY_CLAIMED` : seul·e un·e admin peut
-  réinitialiser, sinon n'importe qui pourrait détourner ce profil avec sa
-  propre adresse.
+  le lien part à cette adresse (c'est aussi le « lien perdu ? »). Une AUTRE
+  adresse saisie crée une demande à valider.
+- **Aucune adresse connue, nom encore libre** → une demande à valider par un
+  `club_admin`. Rien n'est envoyé avant, et l'adresse n'est enregistrée sur la
+  fiche qu'à la validation.
+- **Aucune adresse connue mais nom déjà choisi** (ancien flux) → rien : seul·e
+  un·e admin peut réinitialiser.
+
+Les demandes en attente sont dédoublonnées **par fiche et par adresse** (un
+tiers n'étouffe pas la demande du vrai licencié) ; en valider une refuse les
+autres de la même fiche. Elles expirent après 14 jours.
 
 Chaque envoi **remplace** le lien précédent (ancien jeton révoqué, un seul
-lien actif par licencié), avec un délai minimal d'une minute entre deux
-envois (`429 LINK_RECENTLY_SENT`). Si Resend refuse l'envoi (`502
-EMAIL_SEND_FAILED`), le nouveau jeton est révoqué et l'ancien lien
-restauré ; sans `RESEND_API_KEY`, la demande répond `503
-EMAIL_NOT_CONFIGURED` **avant** toute écriture.
+lien actif par licencié), avec un délai minimal d'une minute entre deux envois.
+Si Resend refuse l'envoi, le nouveau jeton est révoqué, l'ancien lien restauré
+et l'échec journalisé. `licencie_public_tokens.issued_via` note l'origine :
+`resend_known_email`, `admin_validation`, `admin_display` (lien créé à
+l'affichage par un admin) ou `null` (antérieur).
 
 Le lien pointe vers `{origine}/public/{clubSlug}/{returnTo}?token=…`
 (`returnTo` ∈ `matchs | tables | derogations`, défaut `tables`).

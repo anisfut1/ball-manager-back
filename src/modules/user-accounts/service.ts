@@ -9,6 +9,7 @@ import { resolveDeviceSession } from "../device-auth/service.js";
 import { isAccountAdminAnywhere } from "../device-auth/admin-session.js";
 import { logError } from "../../logger.js";
 import { notifyClubOfPendingLink } from "./notify.js";
+import { lastInitial } from "../public/reduce.js";
 
 /**
  * Comptes utilisateurs de l'espace licencié (docs/ACCOUNTS.md).
@@ -52,22 +53,42 @@ export function isWeakLinkSource(source: LinkSource): boolean {
   return source === "request";
 }
 
-/** Liens ACTIFS d'un compte dans ce club, avec leur source (ordre de rattachement). */
+/**
+ * Liens VALIDÉS d'un compte dans ce club : les seuls qui ouvrent un accès. Un
+ * lien sans preuve non validé (`pending`, ou `request` encore actif) n'en fait
+ * pas partie : le compte voit ce que voit un visiteur anonyme.
+ */
 export async function activeLinks(db: DbClient, clubId: string, userId: string): Promise<{ licencieId: string; source: LinkSource }[]> {
+  return (await followedLinks(db, clubId, userId)).filter((l) => !isWeakLinkSource(l.source));
+}
+
+/** Licenciés que le compte demande à suivre sans que le club l'ait validé. */
+export async function unvalidatedLicencieIds(db: DbClient, clubId: string, userId: string): Promise<string[]> {
+  const { data } = await db.from("account_licencie_links").select("licencie_id, status, source").eq("club_id", clubId).eq("user_id", userId).in("status", ["active", "pending"]);
+  return ((data ?? []) as { licencie_id: string; status: LinkStatus; source: LinkSource }[]).filter((r) => !isValidated(r)).map((r) => r.licencie_id);
+}
+
+const isValidated = (link: { status: LinkStatus; source: LinkSource }): boolean => link.status === "active" && !isWeakLinkSource(link.source);
+
+/** Tous les liens `active` d'un compte dans ce club, avec leur source (ordre de rattachement). */
+async function followedLinks(db: DbClient, clubId: string, userId: string): Promise<{ licencieId: string; source: LinkSource }[]> {
   const { data } = await db.from("account_licencie_links").select("licencie_id, source, created_at").eq("club_id", clubId).eq("user_id", userId).eq("status", "active").order("created_at", { ascending: true });
   return ((data ?? []) as { licencie_id: string; source: LinkSource }[]).map((r) => ({ licencieId: r.licencie_id, source: r.source }));
 }
 
 /** Tous les liens du compte dans ce club (actifs et en attente ; les refus ne sont pas montrés). */
 export async function accountPeople(db: DbClient, clubId: string, userId: string): Promise<AccountPerson[]> {
-  const { data } = await db.from("account_licencie_links").select("id, licencie_id, status, created_at").eq("club_id", clubId).eq("user_id", userId).in("status", ["active", "pending"]).order("created_at", { ascending: true });
-  const links = (data ?? []) as LinkRow[];
+  const { data } = await db.from("account_licencie_links").select("id, licencie_id, status, source, created_at").eq("club_id", clubId).eq("user_id", userId).in("status", ["active", "pending"]).order("created_at", { ascending: true });
+  const links = (data ?? []) as (LinkRow & { source: LinkSource })[];
   if (links.length === 0) return [];
   const { data: rows } = await db.from("licencies").select("id, first_name, last_name, team_id").eq("club_id", clubId).in("id", links.map((l) => l.licencie_id));
   const byId = new Map(((rows ?? []) as { id: string; first_name: string; last_name: string; team_id: string | null }[]).map((l) => [l.id, l]));
   return links.flatMap((link) => {
     const l = byId.get(link.licencie_id);
-    return l ? [{ licencieId: l.id, firstName: l.first_name, lastName: l.last_name, teamId: l.team_id, status: link.status }] : [];
+    if (!l) return [];
+    // Non validé : prénom et initiale seulement, comme pour un visiteur anonyme.
+    if (!isValidated(link)) return [{ licencieId: l.id, firstName: l.first_name, lastName: lastInitial(l.last_name) ?? "", teamId: null, status: "pending" as const }];
+    return [{ licencieId: l.id, firstName: l.first_name, lastName: l.last_name, teamId: l.team_id, status: link.status }];
   });
 }
 
@@ -114,7 +135,8 @@ async function upsertLink(db: DbClient, input: { clubId: string; userId: string;
       await db.from("account_licencie_links").update({ source: input.source, decided_at: now.toISOString(), decided_by: input.decidedBy ?? null }).eq("id", current.id);
     }
     // Un lien actif ne redescend jamais en attente ni en `request` par une nouvelle demande.
-    return "active";
+    // Un lien `request` encore actif n'est pas validé : il est annoncé en attente.
+    return isWeakLinkSource(current.source) && isWeakLinkSource(input.source) ? "pending" : "active";
   }
   // Rattachement retiré par le club : seule une preuve forte (ou l'admin) le rétablit.
   if (current?.status === "refused" && input.source === "request") throw forbidden("Le club a retiré ce rattachement. Contacte le club.", "LINK_REMOVED_BY_CLUB");
@@ -169,7 +191,8 @@ export async function requestLink(
   const { data: before } = await db.from("account_licencie_links").select("status").eq("user_id", user.id).eq("licencie_id", input.licencieId).maybeSingle();
   const status = await upsertLink(db, { clubId, userId: user.id, licencieId: input.licencieId, status: "pending", source: "request" }, now);
   // Un seul e-mail par demande : seulement quand le lien devient `pending` (pas pour une demande répétée ni un lien déjà actif).
-  if (status === "pending" && (before as { status: LinkStatus } | null)?.status !== "pending") {
+  const previous = (before as { status: LinkStatus } | null)?.status;
+  if (status === "pending" && previous !== "pending" && previous !== "active") {
     try {
       const { data: link } = await db.from("account_licencie_links").select("id").eq("user_id", user.id).eq("licencie_id", input.licencieId).maybeSingle();
       await notifyClubOfPendingLink(db, { clubId, linkId: (link as { id: string } | null)?.id ?? "", licencieId: input.licencieId, staff: await isStaffLicencie(db, clubId, input.licencieId) });
@@ -204,7 +227,7 @@ function hashCode(code: string): string {
 
 /** Lien à partager (Messages, WhatsApp…) : seul un compte ACTIF à preuve forte sur ce licencié peut inviter. */
 export async function createInvite(db: DbClient, clubId: string, userId: string, licencieId: string, now: Date = new Date()): Promise<{ code: string; expiresAt: string }> {
-  const link = (await activeLinks(db, clubId, userId)).find((l) => l.licencieId === licencieId);
+  const link = (await followedLinks(db, clubId, userId)).find((l) => l.licencieId === licencieId);
   if (!link) throw forbidden("Tu ne suis pas ce licencié.", "NOT_LINKED");
   // Un lien sans preuve (`request`) ne peut pas « blanchir » l'accès par une invitation (source `invite`, réputée forte), quelle que soit la fiche.
   if (isWeakLinkSource(link.source)) {

@@ -182,7 +182,7 @@ describe("checklist du coach", () => {
 
   it("les tâches d'un club ne fuient pas dans un autre", async () => {
     await create({ title: "Club A seulement", licencieId: null, recurrence: "weekly" });
-    state.accountLinks.push({ id: "b", club_id: CLUB_B.id, user_id: "coach1", licencie_id: COACH_B, status: "active", source: "request", created_at: "2026-01-01T00:00:00Z" });
+    state.accountLinks.push({ id: "b", club_id: CLUB_B.id, user_id: "coach1", licencie_id: COACH_B, status: "active", source: "personal_link", created_at: "2026-01-01T00:00:00Z" });
     const res = await call("/v1/public/clubs/club-b/coach-tasks", { as: "coach1" });
     expect((await json<MyCoachChecklistDto>(res)).items).toEqual([]);
   });

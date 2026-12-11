@@ -355,7 +355,7 @@ Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits v
 | Méthode | Route | Accès | Description |
 |---|---|---|---|
 | GET | `/v1/public/clubs/:clubSlug/licencies` | Public (lien perso si action) | Introuvable |
-| POST | `/v1/public/clubs/:clubSlug/licencies/:licencieId/request-link` | Public (lien perso si action) | Lien personnel envoyé par email à l'adresse connue (adresse masquée) |
+| POST | `/v1/public/clubs/:clubSlug/licencies/:licencieId/request-link` | Public (lien perso si action) | Demande reçue : même réponse dans tous les cas (lien envoyé, validation par le club, ou rien) |
 | POST | `/v1/public/clubs/:clubSlug/licencies/search` | Public (lien perso si action) | Au plus 5 fiches : prénom et initiale du nom |
 
 ## Public — matches

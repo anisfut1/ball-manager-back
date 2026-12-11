@@ -47,6 +47,7 @@ export async function revealOrIssueToken(db: DbClient, params: { clubId: string;
     token_hash: hashPublicToken(token),
     token_ciphertext: encryptPublicToken(token, params.clubId, params.licencieId),
     email: params.email,
+    issued_via: "admin_display",
   });
   if (error) throw new Error(`Création du lien personnel échouée : ${error.message}`);
   return { token, created: true };

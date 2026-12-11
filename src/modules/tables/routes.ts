@@ -188,7 +188,7 @@ tableAssignmentsRouter.get("/public-access", requireClubRole("club_admin"), asyn
 /**
  * GET .../table-assignments/public-access/claims — demandes de lien pour une
  * fiche sans adresse (retour du club, 2026-10-08 : « si ce n'est pas son
- * mail, c'est l'admin qui décide »). En attente et non expirées seulement.
+ * mail, c'est l'admin qui décide »), fiches sans adresse connue comprises. En attente et non expirées seulement.
  */
 tableAssignmentsRouter.get("/public-access/claims", requireClubRole("club_admin"), async (c) => {
   const { club } = c.get("club");
@@ -234,11 +234,21 @@ tableAssignmentsRouter.post("/public-access/claims/:requestId/approve", requireC
     licencie: { id: licencie.id, first_name: licencie.first_name, email: licencie.email ?? null },
     targetEmail: claim.requested_email,
     returnTo: claim.return_to,
+    issuedVia: "admin_validation",
     baseUrl: resolvePublicAppBaseUrl(c.req.header("origin")),
   });
   // Adresse validée par l'admin : elle devient celle de la fiche.
-  await db.from("licencies").update({ email: claim.requested_email }).eq("id", licencie.id).eq("club_id", club.id);
+  const { error: emailError } = await db.from("licencies").update({ email: claim.requested_email }).eq("id", licencie.id).eq("club_id", club.id);
+  if (emailError) throw new Error(`Enregistrement de l'adresse échoué : ${emailError.message}`);
   await db.from("licencie_claim_requests").update({ status: "approved", decided_by: user.id, decided_at: new Date().toISOString(), requested_email: null }).eq("id", claim.id);
+  // La fiche est attribuée : les autres demandes en attente sur elle sont refusées.
+  const { error: othersError } = await db
+    .from("licencie_claim_requests")
+    .update({ status: "rejected", decided_by: user.id, decided_at: new Date().toISOString(), requested_email: null })
+    .eq("club_id", club.id)
+    .eq("licencie_id", licencie.id)
+    .eq("status", "pending");
+  if (othersError) throw new Error(`Refus des autres demandes échoué : ${othersError.message}`);
   return c.json({ approved: true as const });
 });
 

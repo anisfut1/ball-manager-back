@@ -4,10 +4,10 @@ import { hashPublicToken } from "../public-tables/token.js";
 import { resetRateLimits } from "../../security/rate-limit.js";
 
 /**
- * Hotfix du 2026-12-09 : un lien de compte SANS PREUVE (source `request`) ne
- * donne aucun droit staff, même vers une fiche `public_admin` / coach /
- * coordinateur. Il garde l'accès « membre » ordinaire. Un lien fort ou le
- * lien personnel du vrai titulaire gardent tous leurs droits. Données fictives.
+ * Un lien de compte SANS PREUVE (source `request`) n'ouvre aucun accès, ni
+ * droit staff ni accès « membre » : le club doit l'avoir validé. Un lien fort
+ * ou le lien personnel du vrai titulaire gardent tous leurs droits. Les
+ * fonctions de droits restent protégées en profondeur. Données fictives.
  */
 let state: FakeClubSupabaseState;
 const users: Record<string, string> = { faible: "faible@example.test", fort: "fort@example.test", famille: "famille@example.test", valide: "valide@example.test" };
@@ -51,6 +51,11 @@ const post = (path: string, body: unknown, as: string) => app.request(`${base}${
 const json = async <T>(res: Response) => (await res.json()) as T;
 const link = (userId: string, licencieId: string, source: string) => state.accountLinks.push({ id: `l-${userId}-${licencieId}`, club_id: CLUB.id, user_id: userId, licencie_id: licencieId, status: "active", source });
 const db = () => buildFakeClubSupabase(state);
+/** Refus attendu pour un compte qui n'a que des liens sans preuve. */
+const expectRefused = async (res: Response) => {
+  expect(res.status).toBe(403);
+  expect((await json<{ error: { code: string } }>(res)).error.code).toBe("LINK_REQUIRES_CLUB_VALIDATION");
+};
 
 beforeEach(() => {
   resetRateLimits();
@@ -72,11 +77,8 @@ beforeEach(() => {
 });
 
 describe("lieu 2 + /me : isClubAdmin, gestion des dérogations et des tables", () => {
-  it("lien faible : aucun droit staff", async () => {
-    const body = await json<{ isClubAdmin: boolean; derogationRequests: { canCreate: boolean; canManage: boolean }; tables: { canManage: boolean } }>(await get("/me", "faible"));
-    expect(body.isClubAdmin).toBe(false);
-    expect(body.derogationRequests).toEqual({ canCreate: false, canManage: false });
-    expect(body.tables.canManage).toBe(false);
+  it("lien faible : refusé, aucune donnée de la fiche", async () => {
+    await expectRefused(await get("/me", "faible"));
   });
 
   it("sentinelle : lien fort → droits intacts", async () => {
@@ -86,16 +88,10 @@ describe("lieu 2 + /me : isClubAdmin, gestion des dérogations et des tables", (
     expect(body.tables.canManage).toBe(true);
   });
 
-  it("routes de gestion : refusées au lien faible avec les codes habituels, ouvertes au lien fort", async () => {
-    const derogations = await get("/derogations", "faible");
-    expect(derogations.status).toBe(403);
-    expect((await json<{ error: { code: string } }>(derogations)).error.code).toBe("CLUB_ADMIN_REQUIRED");
-    const respond = await post("/derogations/d1/respond", { decision: "accepted" }, "faible");
-    expect(respond.status).toBe(403);
-    expect((await json<{ error: { code: string } }>(respond)).error.code).toBe("CLUB_ADMIN_REQUIRED");
-    const suggestions = await get("/matches/m1/table-suggestions?role=SCORER", "faible");
-    expect(suggestions.status).toBe(403);
-    expect((await json<{ error: { code: string } }>(suggestions)).error.code).toBe("TABLES_MANAGER_REQUIRED");
+  it("routes de gestion : refusées au lien faible, ouvertes au lien fort", async () => {
+    await expectRefused(await get("/derogations", "faible"));
+    await expectRefused(await post("/derogations/d1/respond", { decision: "accepted" }, "faible"));
+    await expectRefused(await get("/matches/m1/table-suggestions?role=SCORER", "faible"));
     expect((await get("/derogations", "fort")).status).toBe(200);
   });
 
@@ -109,12 +105,8 @@ describe("lieu 2 + /me : isClubAdmin, gestion des dérogations et des tables", (
 
 describe("lieu 1 : demandes de dérogation (loadLicencieActor)", () => {
   it("lien faible : 403 sur le contexte et la liste, aucune demande d'autrui", async () => {
-    const ctx = await get("/derogation-requests/context", "faible");
-    expect(ctx.status).toBe(403);
-    expect((await json<{ error: { code: string } }>(ctx)).error.code).toBe("DEROGATION_ROLE_REQUIRED");
-    const list = await get("/derogation-requests", "faible");
-    expect(list.status).toBe(403);
-    expect(await json(list)).not.toHaveProperty("requests");
+    await expectRefused(await get("/derogation-requests/context", "faible"));
+    await expectRefused(await get("/derogation-requests", "faible"));
   });
 
   it("sentinelle : lien fort → contexte et liste ouverts, droits de gestion", async () => {
@@ -149,8 +141,7 @@ describe("acteur sans identité de compte (userId null) : aucun chemin ne plante
   ];
   it.each(routes)("lien faible : %s %s → 403 propre, jamais 500", async (method, path) => {
     const res = await app.request(`${base}${path}`, { method, headers: { "content-type": "application/json", authorization: "Bearer jwt-faible" }, body: method === "GET" || method === "DELETE" ? undefined : "{}" });
-    expect(res.status).toBe(403);
-    expect((await json<{ error: { code: string } }>(res)).error.code).toBe("DEROGATION_ROLE_REQUIRED");
+    await expectRefused(res);
   });
 });
 
@@ -163,14 +154,13 @@ describe("lieu 3 : entraînements (actorFromLicencie, tokenCtx, peopleOf)", () =
     expect(strong).toMatchObject({ isAdmin: true, coachTeamList: [TEAM] });
   });
 
-  it("action-center (compte multi-licenciés) : la personne en lien faible n'apporte aucune équipe coachée, l'enfant garde son équipe", async () => {
+  it("action-center (compte multi-licenciés) : la personne en lien faible est écartée, l'enfant garde son équipe", async () => {
     const res = await post("/team-life/action-center", { tokens: [`as:${STAFF}`, `as:${KID}`] }, "famille");
     expect(res.status).toBe(200);
-    const body = await json<{ people: { licencieId: string; team: unknown; coachTeams: unknown[] }[] }>(res);
-    const staff = body.people.find((p) => p.licencieId === STAFF)!;
-    const kid = body.people.find((p) => p.licencieId === KID)!;
-    expect(staff.coachTeams).toEqual([]);
-    expect(kid.team).toEqual(expect.objectContaining({ id: TEAM }));
+    const body = await json<{ people: { licencieId: string; team: unknown }[]; invalidTokenIndexes: number[] }>(res);
+    expect(body.people.map((p) => p.licencieId)).toEqual([KID]);
+    expect(body.people[0]!.team).toEqual(expect.objectContaining({ id: TEAM }));
+    expect(body.invalidTokenIndexes).toEqual([0]);
   });
 
   it("sentinelle : action-center avec un lien fort → équipes coachées présentes", async () => {
@@ -181,21 +171,15 @@ describe("lieu 3 : entraînements (actorFromLicencie, tokenCtx, peopleOf)", () =
 });
 
 describe("lieu 4 : tâches coach, administration depuis l'espace public", () => {
-  it("lien faible : 403 NOT_CLUB_ADMIN ; lien fort : 200", async () => {
-    const weak = await get("/coach-tasks/admin", "faible");
-    expect(weak.status).toBe(403);
-    expect((await json<{ error: { code: string } }>(weak)).error.code).toBe("NOT_CLUB_ADMIN");
+  it("lien faible : 403 ; lien fort : 200", async () => {
+    await expectRefused(await get("/coach-tasks/admin", "faible"));
     expect((await get("/coach-tasks/admin", "fort")).status).toBe(200);
   });
 });
 
 describe("lieu 5 : accueil", () => {
-  it("lien faible : accès membre (200) sans rôles ni équipes coachées", async () => {
-    const res = await get("/home", "faible");
-    expect(res.status).toBe(200);
-    const body = await json<{ roles: Record<string, boolean>; teams: { relation: string }[] }>(res);
-    expect(body.roles).toEqual({ coach: false, coordinator: false, admin: false });
-    expect(body.teams.filter((t) => t.relation === "COACH")).toEqual([]);
+  it("lien faible : refusé", async () => {
+    await expectRefused(await get("/home", "faible"));
   });
 
   it("sentinelle : lien fort → rôles et équipes coachées", async () => {
@@ -206,8 +190,8 @@ describe("lieu 5 : accueil", () => {
 });
 
 describe("lieu 6 : checklist des coachs", () => {
-  it("lien faible : pas coach ; lien fort : coach", async () => {
-    expect((await json<{ isCoach: boolean }>(await get("/coach-tasks", "faible"))).isCoach).toBe(false);
+  it("lien faible : refusé ; lien fort : coach", async () => {
+    await expectRefused(await get("/coach-tasks", "faible"));
     expect((await json<{ isCoach: boolean }>(await get("/coach-tasks", "fort"))).isCoach).toBe(true);
   });
 });
@@ -231,13 +215,5 @@ describe("le vrai titulaire garde ses droits quand un inconnu se rattache à sa 
     expect(me.tables.canManage).toBe(true);
     expect((await get("/coach-tasks/admin", undefined, headers)).status).toBe(200);
     expect((await get("/derogation-requests/context", undefined, headers)).status).toBe(200);
-  });
-});
-
-describe("accès membre ordinaire conservé", () => {
-  it("lien faible : /me répond 200 avec l'identité de la fiche", async () => {
-    const res = await get("/me", "faible");
-    expect(res.status).toBe(200);
-    expect(await json(res)).toMatchObject({ licencie: { id: STAFF } });
   });
 });

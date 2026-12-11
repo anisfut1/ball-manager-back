@@ -252,12 +252,11 @@ describe("rattachement sans preuve : mis en attente de validation du club", () =
     expect(state.accountLinks[0]).toEqual(expect.objectContaining({ status: "active", source: "personal_link" }));
   });
 
-  it("un lien request déjà actif (inséré comme en prod) reste actif avec les mêmes droits", async () => {
+  it("un lien request encore actif (d'avant la migration) n'ouvre plus aucun accès", async () => {
     state.accountLinks.push({ id: "l-prod", club_id: CLUB_A.id, user_id: "pere", licencie_id: HUGO, status: "active", source: "request" });
     const res = await account("/links", { method: "POST", as: "pere", body: { licencieId: HUGO } });
-    expect((await json<{ status: string }>(res)).status).toBe("active");
-    expect(state.accountLinks).toEqual([expect.objectContaining({ status: "active", source: "request" })]);
-    expect((await asPere()).id).toBe(HUGO);
+    expect((await json<{ status: string }>(res)).status).toBe("pending");
+    await expect(asPere()).rejects.toMatchObject({ code: "LINK_REQUIRES_CLUB_VALIDATION" });
   });
 
   it("une demande en attente qui reçoit une preuve forte devient active avec cette source", async () => {
@@ -277,7 +276,7 @@ describe("montée de source : une preuve forte remplace le lien sans preuve (hot
   it("lien request vers une fiche staff, puis e-mail vérifié connu de la fiche : source email_match, droits rendus", async () => {
     weakLink("mere", STAFF_ADMIN);
     state.licencies.find((l) => l.id === STAFF_ADMIN)!.email = "Mere@Example.test";
-    expect((await me("mere")).isClubAdmin).toBe(false);
+    expect((await call("/v1/public/clubs/club-a/me", { as: "mere" })).status).toBe(403);
     const res = await account("/links", { method: "POST", as: "mere", body: { licencieId: STAFF_ADMIN } });
     expect(res.status).toBe(201);
     expect(state.accountLinks).toHaveLength(1);
@@ -305,7 +304,7 @@ describe("montée de source : une preuve forte remplace le lien sans preuve (hot
     weakLink("pere", STAFF_ADMIN);
     await account("/links", { method: "POST", as: "pere", body: { licencieId: STAFF_ADMIN } });
     expect(state.accountLinks[0]!.source).toBe("request");
-    expect((await me("pere")).isClubAdmin).toBe(false);
+    expect((await call("/v1/public/clubs/club-a/me", { as: "pere" })).status).toBe(403);
   });
 
   it("sentinelle : un lien retiré (refused) garde son comportement : LINK_REMOVED_BY_CLUB", async () => {

@@ -88,8 +88,12 @@ export function buildAccessRequestEmail(input: { club: ClubBranding; fullName: s
   return { subject, html, text };
 }
 
-/** Lien demandé vers une adresse différente de celle de la fiche : l'admin valide ou refuse (rien n'est envoyé avant). */
-export function buildClaimRequestEmail(input: { club: ClubBranding; licencieName: string; email: string; knownEmail: string; link: string }) {
+/**
+ * Lien demandé vers une adresse que la fiche ne connaît pas (autre adresse, ou
+ * fiche sans adresse : `knownEmail` null) : l'admin valide ou refuse, rien
+ * n'est envoyé avant.
+ */
+export function buildClaimRequestEmail(input: { club: ClubBranding; licencieName: string; email: string; knownEmail: string | null; link: string }) {
   const subject = `Lien demandé pour ${input.licencieName} — à valider`;
   const { html, text } = renderEmail({
     preheader: `Quelqu'un demande le lien personnel de ${input.licencieName}.`,
@@ -97,7 +101,9 @@ export function buildClaimRequestEmail(input: { club: ClubBranding; licencieName
     title: "Demande de lien à valider",
     paragraphs: [
       `Quelqu'un a choisi la fiche de ${input.licencieName} dans l'espace public et demande que son lien personnel soit envoyé à ${input.email}.`,
-      `Sa fiche a déjà une autre adresse (${input.knownEmail}) : rien n'a été envoyé. Si la nouvelle adresse est bien la sienne, approuve la demande (elle remplacera l'ancienne sur sa fiche) ; sinon, refuse-la.`,
+      input.knownEmail
+        ? `Sa fiche a déjà une autre adresse (${input.knownEmail}) : rien n'a été envoyé. Si la nouvelle adresse est bien la sienne, approuve la demande (elle remplacera l'ancienne sur sa fiche) ; sinon, refuse-la.`
+        : "Sa fiche n'a pas d'adresse : rien n'a été envoyé. Si cette adresse est bien la sienne, approuve la demande (elle sera enregistrée sur sa fiche) ; sinon, refuse-la.",
     ],
     button: { label: "Voir les demandes", href: input.link },
     footer: [`Tu reçois cet email parce que tu es administrateur de ${input.club.name} sur ${PLATFORM_NAME}. Sans réponse, la demande expire après 14 jours.`],
