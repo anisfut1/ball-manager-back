@@ -559,6 +559,7 @@ export interface Database {
           revoked_at: string | null;
           revoked_by: string | null;
           expires_at: string;
+          issued_via: "resend_known_email" | "admin_validation" | "admin_display" | null;
         },
         {
           id?: string;
@@ -570,6 +571,7 @@ export interface Database {
           created_at?: string;
           revoked_at?: string | null;
           revoked_by?: string | null;
+          issued_via?: "resend_known_email" | "admin_validation" | "admin_display" | null;
           expires_at?: string;
         }
       >;
