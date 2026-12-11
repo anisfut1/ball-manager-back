@@ -151,8 +151,10 @@ photo passe par `attachPhotos` et s'ajoute à `photo-routes.test.ts`.
 - Signature impossible : `null`, jamais une erreur ni l'URL publique.
 - Une réponse qui contient une URL signée porte `Cache-Control: private, no-store`.
 - Ni URL signée ni jeton dans les journaux.
-- Le bucket `licencie-photos` est encore public : tant qu'il le reste, une
-  ancienne URL publique continue de fonctionner.
+- Le bucket `licencie-photos` est privé, sans policy sur `storage.objects` :
+  seul le rôle service lit et écrit, et les clients n'accèdent à une photo que
+  par URL signée. L'ancienne adresse `/object/public/…` n'est plus servie par
+  l'origine (le cache du CDN peut encore en détenir une copie).
 
 ## Frontend (ball-manager-web)
 
