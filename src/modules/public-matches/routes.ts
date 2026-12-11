@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import type { DbClient } from "../../db/client.js";
 import { badRequest } from "../../api-error.js";
 import { resolvePublicClub, type PublicClub } from "../public/club-resolver.js";
+import { photoSigner } from "../licencies/photos.js";
 import { listMatchesForClub, loadMatchDetails } from "../matches/shared.js";
 import { loadMatchDocuments } from "../documents/shared.js";
 import type { TeamDto } from "../../contracts/clubs.js";
@@ -107,7 +108,7 @@ publicMatchesRouter.get("/matches/:matchId", async (c) => {
   // Visiteur du club : détail complet, comme avant. Anonyme : personnes réduites (voir `reducePeople`).
   const viewer = await isClubViewer(c.req, db, club.id);
   setExposureHeaders(c, viewer);
-  const dto = await loadMatchDetails(db, club, matchId, { includePhotos: viewer });
+  const dto = await loadMatchDetails(db, club, matchId, viewer ? { photos: photoSigner(c, club.id, club.timezone) } : {});
   // Garde-fou de publication (processus e-Marque, 2026-10-06 : "un coup les
   // stats sont fausses") : une lecture "à vérifier" (total des points ≠
   // score officiel, maillot en double...) ou en erreur n'est JAMAIS

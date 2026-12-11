@@ -6,6 +6,7 @@ import { computeDayRange } from "../../util/timezone.js";
 import { computeMatchWindow } from "./match-window.js";
 import { DEFAULT_MATCH_DURATION_MINUTES, type TableAssignmentRole } from "./suggestion-policy.js";
 import { computeTableSuggestions, determineEligibility, type LicencieCandidateInput, type RankedCandidate, type UnavailableCandidate } from "./table-suggestion-service.js";
+import { attachPhotos, type PhotoSigner } from "../licencies/photos.js";
 import { loadClubDayContext, type ClubDayContext } from "./load-suggestion-data.js";
 import { notifyTableAssigned, notifyTableRemoved } from "../push/hooks.js";
 
@@ -90,7 +91,7 @@ export function buildAssignmentSlot(
 
   return {
     id: `${match.id}:${role}`,
-    licencie: { id: candidateInput.licencieId, firstName: candidateInput.firstName, lastName: candidateInput.lastName, photoUrl: context.photoByLicencieId.get(candidateInput.licencieId) ?? null },
+    licencie: { id: candidateInput.licencieId, firstName: candidateInput.firstName, lastName: candidateInput.lastName, photoUrl: null as string | null },
     teams: candidateTeamsDto(candidateInput),
     hasConflict: conflictResult !== null,
     conflictReason: conflictResult?.reason ?? null,
@@ -104,6 +105,8 @@ export interface TableAssignmentsListParams {
   clubTimezone: string;
   from?: string;
   to?: string;
+  /** Photos selon le demandeur (voir modules/licencies/photos.ts). */
+  photos: PhotoSigner;
 }
 
 /**
@@ -149,7 +152,7 @@ export async function loadTableAssignmentsList(params: TableAssignmentsListParam
     }
   }
 
-  return homeMatches.map((m) => {
+  const results = homeMatches.map((m) => {
     const context = contextByDayKey.get(dayKeyFor(m.match_datetime))!;
     const window = computeMatchWindow(new Date(m.match_datetime), DEFAULT_MATCH_DURATION_MINUTES);
     const matchRef = { id: m.id, venue_raw_label: m.venue_raw_label, window };
@@ -174,6 +177,9 @@ export async function loadTableAssignmentsList(params: TableAssignmentsListParam
       hasConflict,
     };
   });
+  const slots = results.flatMap((r) => Object.values(r.assignments)).filter((slot): slot is AssignmentSlotDto => slot !== null);
+  await attachPhotos(params.photos, slots.map((slot) => slot.licencie));
+  return results;
 }
 
 export interface AssignTableRoleParams {
@@ -200,6 +206,7 @@ export interface AssignTableRoleParams {
   blockIfHeldBySomeoneElse?: boolean;
   /** Confirmé par l'utilisateur : son équipe joue sur ce créneau mais il fait la table (seul MATCH_CONFLICT est levé, le conflit reste affiché). */
   allowMatchConflict?: boolean;
+  photos: PhotoSigner;
 }
 
 /**
@@ -266,13 +273,15 @@ export async function assignTableRole(params: AssignTableRoleParams): Promise<As
     matchDatetime: params.matchDatetime,
   });
 
-  return {
+  const slot: AssignmentSlotDto = {
     id: saved.id,
-    licencie: { id: params.licencie.id, firstName: params.licencie.firstName, lastName: params.licencie.lastName, photoUrl: context.photoByLicencieId.get(params.licencie.id) ?? null },
+    licencie: { id: params.licencie.id, firstName: params.licencie.firstName, lastName: params.licencie.lastName, photoUrl: null as string | null },
     teams: candidateTeamsDto(candidateInput),
     hasConflict: acceptedMatchConflict,
     conflictReason: acceptedMatchConflict ? conflictResult!.reason : null,
   };
+  await attachPhotos(params.photos, [slot.licencie]);
+  return slot;
 }
 
 /**
@@ -312,7 +321,7 @@ export async function removeTableRole(clubId: string, matchId: string, role: Tab
 function mapRankedCandidateToDto(candidate: RankedCandidate, context: ClubDayContext) {
   const teamNames = findTeamNames(context, candidate.licencieId);
   return {
-    licencie: { id: candidate.licencieId, firstName: candidate.firstName, lastName: candidate.lastName, photoUrl: context.photoByLicencieId.get(candidate.licencieId) ?? null },
+    licencie: { id: candidate.licencieId, firstName: candidate.firstName, lastName: candidate.lastName, photoUrl: null as string | null },
     teams: candidateTeamsDto({ teamIds: candidate.teamIds, teamNames }),
     eligibility: candidate.eligibility,
     priorityTier: candidate.priorityTier,
@@ -327,7 +336,7 @@ function mapRankedCandidateToDto(candidate: RankedCandidate, context: ClubDayCon
 function mapUnavailableCandidateToDto(candidate: UnavailableCandidate, context: ClubDayContext) {
   const teamNames = findTeamNames(context, candidate.licencieId);
   return {
-    licencie: { id: candidate.licencieId, firstName: candidate.firstName, lastName: candidate.lastName, photoUrl: context.photoByLicencieId.get(candidate.licencieId) ?? null },
+    licencie: { id: candidate.licencieId, firstName: candidate.firstName, lastName: candidate.lastName, photoUrl: null as string | null },
     teams: candidateTeamsDto({ teamIds: candidate.teamIds, teamNames }),
     eligibility: candidate.eligibility,
     reasonCode: candidate.reasonCode,
@@ -342,7 +351,7 @@ function mapUnavailableCandidateToDto(candidate: UnavailableCandidate, context: 
  * admins (retour du club, 2026-10-02 : « désigner qui il veut comme un
  * admin général sur la page tables »).
  */
-export async function buildTableSuggestions(supabase: DbClient, club: { id: string; timezone: string }, matchId: string, role: TableAssignmentRole) {
+export async function buildTableSuggestions(supabase: DbClient, club: { id: string; timezone: string }, matchId: string, role: TableAssignmentRole, photos: PhotoSigner) {
   const match = await loadHomeMatchOrThrow(supabase, club.id, matchId);
   const targetWindow = computeMatchWindow(new Date(match.match_datetime), DEFAULT_MATCH_DURATION_MINUTES);
   const context = await loadClubDayContext(supabase, club.id, new Date(match.match_datetime), club.timezone);
@@ -360,11 +369,13 @@ export async function buildTableSuggestions(supabase: DbClient, club: { id: stri
     todayAssignmentCountByLicencieId: context.todayAssignmentCountByLicencieId,
   });
 
-  return {
+  const suggestions = {
     recommended: result.recommended.map((r) => mapRankedCandidateToDto(r, context)),
     available: result.available.map((r) => mapRankedCandidateToDto(r, context)),
     unavailable: result.unavailable.map((u) => mapUnavailableCandidateToDto(u, context)),
   };
+  await attachPhotos(photos, [...suggestions.recommended, ...suggestions.available, ...suggestions.unavailable].map((s) => s.licencie));
+  return suggestions;
 }
 
 /**

@@ -3,6 +3,7 @@ import type { TeamOverviewDto } from "../../contracts/trainings.js";
 import { formatTeamNameWithGender } from "../../util/team-name.js";
 import { blankToNull, loadVenueAddress } from "../club-venues/address.js";
 import { matchTeamLife } from "../convocations/service.js";
+import { attachPhotos } from "../licencies/photos.js";
 import { canManageTeam, coachesTeam, listOccurrences, type TrainingCtx } from "./service.js";
 
 /**
@@ -22,7 +23,7 @@ export async function teamOverview(ctx: TrainingCtx, teamId: string, opts: { mem
   const [{ data: matchRows }, trainings, { data: people }] = await Promise.all([
     ctx.db.from("matches").select("id, match_datetime, is_home, opponent_name, venue_id, venue_raw_label, status").eq("club_id", ctx.clubId).eq("team_id", teamId).gte("match_datetime", nowIso).order("match_datetime", { ascending: true }).limit(5),
     listOccurrences(ctx, { teamIds: [teamId], from: nowIso, to: new Date(now.getTime() + 30 * 86_400_000).toISOString() }),
-    ctx.db.from("licencies").select("id, first_name, last_name, photo_url, public_coach, coached_team_ids").eq("club_id", ctx.clubId).eq("active", true).eq("team_id", teamId),
+    ctx.db.from("licencies").select("id, first_name, last_name, public_coach, coached_team_ids").eq("club_id", ctx.clubId).eq("active", true).eq("team_id", teamId),
   ]);
 
   const next = ((matchRows ?? []) as { id: string; match_datetime: string | null; is_home: boolean | null; opponent_name: string | null; venue_id: string | null; venue_raw_label: string | null; status: string }[]).find((m) => m.status === "scheduled");
@@ -45,7 +46,7 @@ export async function teamOverview(ctx: TrainingCtx, teamId: string, opts: { mem
     nextMatch = { id: next.id, startsAt: next.match_datetime, isHome: next.is_home, opponent: next.opponent_name, venueName, venueAddress, convocation, availability };
   }
 
-  const roster = ((people ?? []) as { id: string; first_name: string; last_name: string; photo_url: string | null; public_coach: boolean; coached_team_ids: string[] | null }[]).sort(
+  const roster = ((people ?? []) as { id: string; first_name: string; last_name: string; public_coach: boolean; coached_team_ids: string[] | null }[]).sort(
     (a, b) => a.last_name.localeCompare(b.last_name, "fr") || a.first_name.localeCompare(b.first_name, "fr"),
   );
   const attendance = manage ? await recentAttendance(ctx, teamId) : null;
@@ -55,18 +56,20 @@ export async function teamOverview(ctx: TrainingCtx, teamId: string, opts: { mem
     linked = new Set(((tokens ?? []) as { licencie_id: string }[]).map((t) => t.licencie_id));
   }
 
-  return {
+  const overview: TeamOverviewDto = {
     team: { id: team.id, name: formatTeamNameWithGender(team.name, team.sexe) },
     canManage: manage,
     nextMatch,
     nextTraining: trainings.find((t) => t.status === "scheduled") ?? null,
     roster: roster.map((l) => ({
-      licencie: { id: l.id, firstName: l.first_name, lastName: l.last_name, photoUrl: l.photo_url ?? null },
+      licencie: { id: l.id, firstName: l.first_name, lastName: l.last_name, photoUrl: null as string | null },
       isCoach: coachesTeam(l, teamId),
       hasPersonalLink: manage ? linked.has(l.id) : null,
       attendance: attendance ? { sessions: attendance.sessions, absent: attendance.absent.get(l.id) ?? 0, late: attendance.late.get(l.id) ?? 0 } : null,
     })),
   };
+  await attachPhotos(ctx.photos, overview.roster.map((entry) => entry.licencie));
+  return overview;
 }
 
 /** Nombre de séances prises en compte pour l'assiduité (retour du club, 2026-10-10). */

@@ -151,8 +151,10 @@ describe("PATCH /v1/clubs/:clubId/licencies/:licencieId/profile — permissions"
 
     const res = await request("/licencie-self/profile", { method: "PATCH", body: JSON.stringify({ photoUrl: "https://example.com/moi.jpg" }) });
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { photoUrl: string };
-    expect(body.photoUrl).toBe("https://example.com/moi.jpg");
+    const body = (await res.json()) as { photoUrl: string | null };
+    // Enregistrée telle quelle, mais jamais recopiée dans la réponse : une URL externe n'est pas signée.
+    expect(state.licencies[0]!.photo_url).toBe("https://example.com/moi.jpg");
+    expect(body.photoUrl).toBeNull();
   });
 
   it("le licencié lui-même NE PEUT JAMAIS modifier son propre nom ou numéro de licence (400, jamais un rejet silencieux)", async () => {

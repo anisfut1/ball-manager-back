@@ -1,3 +1,4 @@
+import { photoSigner } from "../licencies/photos.js";
 import { Hono, type Context } from "hono";
 import type { DbClient } from "../../db/client.js";
 import { badRequest, forbidden } from "../../api-error.js";
@@ -63,7 +64,7 @@ async function tokenCtx(c: Context<PublicEnv>): Promise<TrainingCtx & { licencie
   const club = c.get("publicClub");
   const licencie = await licencieFromRequest(c.req, db, club.id);
   const actor = await actorFromLicencie(db, club.id, licencie);
-  return { db, clubId: club.id, timezone: club.timezone, actor, licencie };
+  return { db, photos: photoSigner(c, club.id, club.timezone), clubId: club.id, timezone: club.timezone, actor, licencie };
 }
 
 const param = (c: Context, name: string): string => {
@@ -224,7 +225,7 @@ publicTrainingsRouter.post("/action-center", async (c) => {
   const db = c.get("supabase");
   const club = c.get("publicClub");
   const { people, invalid } = await peopleOf(db, club, body.tokens, await grantedLicencieIds(c.req, db, club.id));
-  const ctx: TrainingCtx = { db, clubId: club.id, timezone: club.timezone, actor: mergedActor(people) };
+  const ctx: TrainingCtx = { db, photos: photoSigner(c, club.id, club.timezone), clubId: club.id, timezone: club.timezone, actor: mergedActor(people) };
 
   const from = new Date().toISOString();
   const to = new Date(Date.now() + HOME_DAYS * 86_400_000).toISOString();
@@ -308,7 +309,7 @@ publicTrainingsRouter.post("/planning", async (c) => {
   const db = c.get("supabase");
   const club = c.get("publicClub");
   const { people } = await peopleOf(db, club, body.tokens, await grantedLicencieIds(c.req, db, club.id));
-  const ctx: TrainingCtx = { db, clubId: club.id, timezone: club.timezone, actor: mergedActor(people) };
+  const ctx: TrainingCtx = { db, photos: photoSigner(c, club.id, club.timezone), clubId: club.id, timezone: club.timezone, actor: mergedActor(people) };
   const deviceTeams = [...new Set(people.flatMap((p) => [p.teamId, ...p.actor.coachTeamList]).filter((id): id is string => Boolean(id)))];
   // `teamId` (page Équipe) : seulement une équipe de l'appareil, jamais une autre.
   const only = c.req.query("teamId");

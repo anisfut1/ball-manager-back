@@ -10,6 +10,7 @@ import {
   RequestPersonalLinkDtoSchema,
   type PublicLinkTargetSchema,
 } from "../../contracts/public-tables.js";
+import { attachPhotos, photoSigner } from "../licencies/photos.js";
 import { assignTableRole, buildTableSuggestions, loadHomeMatchOrThrow, loadTableAssignmentsList, removeTableRole, setRefereeNotNeeded } from "../tables/shared.js";
 import { loadTableLeaderboard } from "../tables/leaderboard.js";
 import { isClubViewer, loadAdultIds, setExposureHeaders } from "../public/viewer.js";
@@ -565,7 +566,10 @@ publicTablesRouter.get("/table-leaderboard", async (c) => {
   const club = c.get("publicClub");
   const [board, viewer] = await Promise.all([loadTableLeaderboard(db, club.id), isClubViewer(c.req, db, club.id)]);
   setExposureHeaders(c, viewer);
-  if (viewer) return c.json(board);
+  if (viewer) {
+    await attachPhotos(photoSigner(c, club.id, club.timezone), board.entries.map((e) => e.licencie));
+    return c.json(board);
+  }
 
   // Anonyme : prénom + initiale, sans photo (rangs et totaux inchangés : réduction après le classement).
   const adults = await loadAdultIds(db, club.id, board.entries.map((e) => e.licencie.id), club.timezone);
@@ -595,7 +599,7 @@ publicTablesRouter.get("/table-assignments", async (c) => {
   const club = c.get("publicClub");
   const me = c.get("publicLicencie");
 
-  const matches = await loadTableAssignmentsList({ supabase, clubId: club.id, clubTimezone: club.timezone, from: query.data.from, to: query.data.to });
+  const matches = await loadTableAssignmentsList({ supabase, clubId: club.id, clubTimezone: club.timezone, from: query.data.from, to: query.data.to, photos: photoSigner(c, club.id, club.timezone) });
 
   return c.json({ me: { id: me.id, firstName: me.firstName, lastName: me.lastName }, matches });
 });
@@ -636,6 +640,7 @@ publicTablesRouter.put("/matches/:matchId/table-assignments/:role", async (c) =>
   }
 
   const assignment = await assignTableRole({
+    photos: photoSigner(c, club.id, club.timezone),
     readSupabase: supabase,
     clubId: club.id,
     clubTimezone: club.timezone,
@@ -699,7 +704,7 @@ publicTablesRouter.get("/matches/:matchId/table-suggestions", async (c) => {
   const club = c.get("publicClub");
   await requireTablesManager(supabase, club.id, c.get("publicLicencie"));
 
-  return c.json(await buildTableSuggestions(supabase, { id: club.id, timezone: club.timezone }, matchId, query.data.role));
+  return c.json(await buildTableSuggestions(supabase, { id: club.id, timezone: club.timezone }, matchId, query.data.role, photoSigner(c, club.id, club.timezone)));
 });
 
 /** PUT .../matches/:matchId/referee-status?token= — « pas besoin d'arbitre », coach / admin du club uniquement. */

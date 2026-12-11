@@ -1,3 +1,4 @@
+import { attachPhotos } from "../licencies/photos.js";
 import { forbidden, notFound } from "../../api-error.js";
 import type { LaundryCandidateDto, LaundryDto } from "../../contracts/convocations.js";
 import { currentSeasonStart } from "../../season.js";
@@ -65,7 +66,7 @@ async function assignmentOf(ctx: TrainingCtx, matchId: string, teamId: string) {
 export async function laundryOf(ctx: TrainingCtx, match: { id: string; team_id: string; match_datetime: string | null }): Promise<LaundryDto> {
   const current = await assignmentOf(ctx, match.id, match.team_id);
   if (!current) return { assignee: null };
-  const { data } = await ctx.db.from("licencies").select("id, first_name, last_name, photo_url, birth_date").eq("club_id", ctx.clubId).eq("id", current.licencie_id).maybeSingle();
+  const { data } = await ctx.db.from("licencies").select("id, first_name, last_name, birth_date").eq("club_id", ctx.clubId).eq("id", current.licencie_id).maybeSingle();
   if (!data) return { assignee: null };
   const l = data as RosterEntry;
   const count = (await seasonCounts(ctx, [l.id])).get(l.id) ?? 0;
@@ -95,9 +96,9 @@ export async function laundrySuggestions(ctx: TrainingCtx, matchId: string): Pro
   rows.sort((a, b) => a.tier.rank - b.tier.rank || a.count - b.count || Number(a.repeat) - Number(b.repeat) || a.l.last_name.localeCompare(b.l.last_name, "fr") || a.l.first_name.localeCompare(b.l.first_name, "fr"));
   // SUGGÉRÉS : réellement concernés par le match (confirmés / convoqués / disponibles) ; à défaut, les sans-réponse.
   const best = rows.some((r) => r.tier.rank <= 1) ? 1 : 2;
-  return {
-    candidates: rows.map((r) => ({ licencie: licRef(r.l), label: laundryLabel(r.l, startsAt), seasonCount: r.count, status: r.tier.status, repeat: r.repeat, suggested: r.tier.rank <= best })),
-  };
+  const candidates = rows.map((r) => ({ licencie: licRef(r.l), label: laundryLabel(r.l, startsAt), seasonCount: r.count, status: r.tier.status, repeat: r.repeat, suggested: r.tier.rank <= best }));
+  await attachPhotos(ctx.photos, candidates.map((candidate) => candidate.licencie));
+  return { candidates };
 }
 
 /** Le coach désigne qui lave les maillots (remplace l'affectation précédente). */
@@ -114,7 +115,9 @@ export async function assignLaundry(ctx: TrainingCtx, matchId: string, licencieI
       { onConflict: "match_id,team_id" },
     );
   await notifyLaundryAssigned(ctx.db, { clubId: ctx.clubId, matchId: match.id, licencieId, actorLicencieId: ctx.actor.licencieId, assignedAt: now });
-  return laundryOf(ctx, match);
+  const laundry = await laundryOf(ctx, match);
+  await attachPhotos(ctx.photos, laundry.assignee ? [laundry.assignee.licencie] : []);
+  return laundry;
 }
 
 export async function removeLaundry(ctx: TrainingCtx, matchId: string): Promise<LaundryDto> {

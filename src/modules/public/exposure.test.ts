@@ -38,12 +38,13 @@ const UNKNOWN_ID = "22222222-2222-4222-8222-000000000003";
 const OUTSIDER_ID = "22222222-2222-4222-8222-000000000009";
 const TEAM_ID = "11111111-1111-4111-8111-111111111111";
 const MATCH_ID = "44444444-4444-4444-8444-444444444444";
-const PHOTO = (n: string) => `https://example.test/photos/${n}.webp`;
+const storedPhoto = (clubId: string, id: string) => `https://x.supabase.co/storage/v1/object/public/licencie-photos/${clubId}/${id}/p.webp`;
+const signedPhoto = (id: string) => expect.stringContaining(`/object/sign/licencie-photos/${CLUB_A.id}/${id}/p.webp?token=`);
 const MEMBER_TOKEN = "member-token-0123456789";
 const OTHER_CLUB_TOKEN = "other-club-token-0123456789";
 
 function lic(id: string, first: string, last: string, birth: string | null, extra: Partial<FakeLicencieRow> = {}): FakeLicencieRow {
-  return { id, club_id: CLUB_A.id, first_name: first, last_name: last, license_number: "VT000", birth_date: birth, email: "x@example.test", phone: "0600000000", photo_url: PHOTO(last), team_id: TEAM_ID, active: true, category_label: "U15", sexe: "F", ...extra };
+  return { id, club_id: CLUB_A.id, first_name: first, last_name: last, license_number: "VT000", birth_date: birth, email: "x@example.test", phone: "0600000000", photo_url: storedPhoto((extra.club_id as string | undefined) ?? CLUB_A.id, id), team_id: TEAM_ID, active: true, category_label: "U15", sexe: "F", ...extra };
 }
 
 const MATCH: FakeMatchRow = { id: MATCH_ID, club_id: CLUB_A.id, numero: "15", journee: null, match_datetime: "2026-10-03T13:00:00Z", is_home: true, opponent_name: "AGDE", venue_raw_label: null, score_home: 50, score_away: 40, status: "played", emarque_status: "imported", team_id: TEAM_ID };
@@ -104,7 +105,7 @@ describe("GET /players/:id", () => {
   it("authentifié (lien personnel du club) : réponse complète, mineur compris", async () => {
     const res = await get(`/players/${MINOR_ID}`, member);
     expect(res.status).toBe(200);
-    expect((await res.json()).player).toEqual({ id: MINOR_ID, firstName: "Léa", lastName: "Martineau", photoUrl: PHOTO("Martineau"), categoryLabel: "U15", sexe: "F" });
+    expect((await res.json()).player).toEqual({ id: MINOR_ID, firstName: "Léa", lastName: "Martineau", photoUrl: signedPhoto(MINOR_ID), categoryLabel: "U15", sexe: "F" });
     expect((await (await get(`/players/${ADULT_ID}`, member)).json()).player.lastName).toBe("Dupontelle");
   });
 
@@ -187,7 +188,7 @@ describe("GET /matches/:matchId", () => {
       ["Adverse", null],
       ["Inconnue", UNKNOWN_ID],
     ]);
-    expect(body.stats.map((s: { photoUrl: string | null }) => s.photoUrl)).toEqual([PHOTO("Dupontelle"), PHOTO("Martineau"), null, PHOTO("Inconnue")]);
+    expect(body.stats.map((s: { photoUrl: string | null }) => s.photoUrl)).toEqual([signedPhoto(ADULT_ID), signedPhoto(MINOR_ID), null, signedPhoto(UNKNOWN_ID)]);
     expect(body.coaches[0]).toMatchObject({ lastName: "Entraineur", licencieId: ADULT_ID });
     expect(body.tableOfficials[0]).toMatchObject({ lastName: "Tablier", licencieId: MINOR_ID });
   });
@@ -240,8 +241,8 @@ describe("GET /table-leaderboard", () => {
   it("authentifié : identique à avant (nom complet, photo, identifiants)", async () => {
     const body = await (await get("/table-leaderboard", member)).json();
     const byFirst = Object.fromEntries(body.entries.map((e: { licencie: { firstName: string } }) => [e.licencie.firstName, e.licencie]));
-    expect(byFirst["Léa"]).toEqual({ id: MINOR_ID, firstName: "Léa", lastName: "Martineau", photoUrl: PHOTO("Martineau") });
-    expect(byFirst["Camille"]).toEqual({ id: ADULT_ID, firstName: "Camille", lastName: "Dupontelle", photoUrl: PHOTO("Dupontelle") });
+    expect(byFirst["Léa"]).toEqual({ id: MINOR_ID, firstName: "Léa", lastName: "Martineau", photoUrl: signedPhoto(MINOR_ID) });
+    expect(byFirst["Camille"]).toEqual({ id: ADULT_ID, firstName: "Camille", lastName: "Dupontelle", photoUrl: signedPhoto(ADULT_ID) });
   });
 
   it("lien personnel d'un autre club : anonyme", async () => {

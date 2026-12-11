@@ -1,3 +1,4 @@
+import { photoSigner } from "../licencies/photos.js";
 import { Hono, type Context } from "hono";
 import type { AppEnv } from "../../auth/context.js";
 import { requireAuth, requireClubMembership } from "../../auth/middleware.js";
@@ -29,7 +30,7 @@ const guard = [requireAuth, requireClubMembership] as const;
 async function ctxOf(c: Context<AppEnv>): Promise<TrainingCtx> {
   const club = c.get("club");
   const db = createServiceSupabaseClient();
-  return { db, clubId: club.club.id, timezone: club.club.timezone, actor: await actorFromAccount(db, club.membershipId, c.get("user").id, c.get("isPlatformAdmin") === true) };
+  return { db, photos: photoSigner(c, club.club.id, club.club.timezone), clubId: club.club.id, timezone: club.club.timezone, actor: await actorFromAccount(db, club.membershipId, c.get("user").id, c.get("isPlatformAdmin") === true) };
 }
 
 export async function parse<T>(schema: { safeParse: (v: unknown) => { success: true; data: T } | { success: false; error: { issues: { message: string }[] } } }, c: Context): Promise<T> {
