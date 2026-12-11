@@ -155,11 +155,6 @@ photo passe par `attachPhotos` et s'ajoute à `photo-routes.test.ts`.
   seul le rôle service lit et écrit, et les clients n'accèdent à une photo que
   par URL signée. L'ancienne adresse `/object/public/…` n'est plus servie par
   l'origine (le cache du CDN peut encore en détenir une copie).
-- Les photos envoyées avec un cache d'un an sont renommées par
-  `ops/photos-rename/` (voir `ops/README.md`). Limite assumée : le CDN n'est pas
-  purgé, une copie de l'ancienne adresse publique déjà en cache peut y rester
-  jusqu'à son expiration. Le renommage garantit seulement que plus rien ne
-  référence l'ancien chemin et que les nouvelles URL signées ont un cache court.
 
 ## Frontend (ball-manager-web)
 
