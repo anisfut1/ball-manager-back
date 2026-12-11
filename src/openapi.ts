@@ -584,13 +584,10 @@ registry.registerPath({
   // Le jeton n'est JAMAIS dans la réponse : uniquement envoyé par email (Resend) — retour du club, 2026-10-01.
   request: { params: clubSlugAndLicencieIdParams, body: { content: { "application/json": { schema: RequestPersonalLinkDtoSchema } } } },
   responses: {
-    200: jsonResponse("Lien personnel envoyé par email à l'adresse connue (adresse masquée)", RequestPersonalLinkResultDtoSchema),
-    202: jsonResponse("Fiche sans adresse : demande transmise aux administrateurs, rien n'est envoyé (pendingApproval)", RequestPersonalLinkResultDtoSchema),
-    400: jsonResponse("Requête invalide ou email requis (EMAIL_REQUIRED)", ErrorEnvelopeSchema),
-    404: jsonResponse("Introuvable", ErrorEnvelopeSchema),
-    409: jsonResponse("Nom déjà choisi sans adresse email connue (ALREADY_CLAIMED)", ErrorEnvelopeSchema),
-    429: jsonResponse("Lien envoyé il y a moins d'une minute (LINK_RECENTLY_SENT)", ErrorEnvelopeSchema),
-    502: jsonResponse("Envoi refusé par le service d'email (EMAIL_SEND_FAILED)", ErrorEnvelopeSchema),
+    202: jsonResponse("Demande reçue : même réponse dans tous les cas (lien envoyé, validation par le club, ou rien)", RequestPersonalLinkResultDtoSchema),
+    400: jsonResponse("Requête invalide", ErrorEnvelopeSchema),
+    404: jsonResponse("Club introuvable", ErrorEnvelopeSchema),
+    429: jsonResponse("Trop de demandes (RATE_LIMITED)", ErrorEnvelopeSchema),
     503: jsonResponse("Envoi d'email non configuré (EMAIL_NOT_CONFIGURED)", ErrorEnvelopeSchema),
   },
 });

@@ -1,12 +1,14 @@
 import { Hono } from "hono";
+import type { z } from "../../contracts/zod.js";
 import type { DbClient } from "../../db/client.js";
-import { badRequest, conflict, forbidden, notFound, serviceUnavailable, tooManyRequests } from "../../api-error.js";
+import { ApiError, badRequest, forbidden, notFound, serviceUnavailable, tooManyRequests } from "../../api-error.js";
 import {
   PublicAssignRoleQueryDtoSchema,
   PublicAssignTableBodyDtoSchema,
   PublicTableAssignmentsQueryDtoSchema,
   PublicTokenQueryDtoSchema,
   RequestPersonalLinkDtoSchema,
+  type PublicLinkTargetSchema,
 } from "../../contracts/public-tables.js";
 import { assignTableRole, buildTableSuggestions, loadHomeMatchOrThrow, loadTableAssignmentsList, removeTableRole, setRefereeNotNeeded } from "../tables/shared.js";
 import { loadTableLeaderboard } from "../tables/leaderboard.js";
@@ -258,6 +260,14 @@ export async function issuePersonalLink(
   }
 }
 
+/** Seule réponse de `request-link` : elle ne dit rien de la fiche (existence, adresse connue, rôle). */
+const LINK_REQUEST_RECEIVED = {
+  sent: false as const,
+  maskedEmail: null,
+  pendingApproval: true as const,
+  message: "Si la demande est recevable, un e-mail sera envoyé ou le club la validera.",
+};
+
 /**
  * POST /v1/public/clubs/:clubSlug/licencies/:licencieId/request-link —
  * retour du club, 2026-10-01 : "il va chercher son nom, il va mettre son
@@ -265,15 +275,19 @@ export async function issuePersonalLink(
  * vers son lien avec token". Le jeton n'est JAMAIS renvoyé dans la réponse :
  * seul le propriétaire de la boîte mail peut l'obtenir.
  *
- * Adresse de destination :
+ * Même statut et même corps dans TOUS les cas (202). Les refus qui restent ne
+ * dépendent jamais de la fiche : corps invalide (400), e-mail non configuré
+ * (503), limite de débit (429, 5 par heure et par IP, 20 par club).
+ *
+ * Ce qui se passe derrière (`handleLinkRequest`) :
  *  - une adresse est déjà connue (`licencies.email`, ou celle d'un lien
- *    actif) → l'email part TOUJOURS là, l'adresse saisie est ignorée
- *    (c'est aussi le "lien perdu ?") ;
- *  - aucune adresse connue et nom encore libre → l'adresse saisie est
- *    exigée, et un club_admin décide : rien n'est envoyé avant, et
- *    l'adresse n'est enregistrée sur la fiche qu'à sa validation ;
+ *    actif) → l'email part TOUJOURS là (c'est aussi le "lien perdu ?") ; si
+ *    une AUTRE adresse est saisie, un club_admin décide ;
+ *  - aucune adresse connue et nom encore libre → un club_admin décide : rien
+ *    n'est envoyé avant, et l'adresse n'est enregistrée sur la fiche qu'à sa
+ *    validation ;
  *  - aucune adresse connue mais nom déjà choisi (ancien flux, lien affiché
- *    à l'écran) → refus : seul un·e responsable peut réinitialiser, sinon
+ *    à l'écran) → rien : seul un·e responsable peut réinitialiser, sinon
  *    n'importe qui pourrait détourner ce profil avec sa propre adresse.
  *
  * Chaque envoi émet un NOUVEAU jeton et révoque l'ancien (l'index unique
@@ -281,34 +295,45 @@ export async function issuePersonalLink(
  * d'envoi, l'ancien lien est restauré.
  */
 publicTablesRouter.post("/licencies/:licencieId/request-link", async (c) => {
-  const supabase = c.get("supabase");
   const club = c.get("publicClub");
   const licencieId = c.req.param("licencieId");
   if (!licencieId) throw badRequest("Paramètre de route :licencieId manquant.");
 
   const body = RequestPersonalLinkDtoSchema.safeParse(await c.req.json().catch(() => ({})));
   if (!body.success) throw badRequest(body.error.issues.map((i) => i.message).join(" "));
+  if (!isEmailConfigured()) throw serviceUnavailable("L'envoi d'email n'est pas encore configuré pour ce club. Contacte un·e responsable.", "EMAIL_NOT_CONFIGURED");
+
+  const ip = clientIp(c.req.header("x-forwarded-for"));
+  if (!hitRateLimit(`claim:${ip}`, 5, 3_600_000) || !hitRateLimit(`claim-club:${club.id}`, 20, 3_600_000)) {
+    throw tooManyRequests("Trop de demandes d'affilée. Réessaie dans une heure ou contacte ton club.", "RATE_LIMITED");
+  }
+
+  try {
+    await handleLinkRequest(c, licencieId, { email: body.data.email?.trim().toLowerCase() || null, returnTo: body.data.returnTo ?? "tables" });
+  } catch (error) {
+    // Un échec (envoi refusé, base) ne doit pas distinguer une fiche d'une autre. Ni adresse ni message dans le journal.
+    logError("Demande de lien non traitée", null, { clubId: club.id, code: error instanceof ApiError ? error.code : error instanceof Error ? error.name : "inconnue" });
+  }
+  return c.json(LINK_REQUEST_RECEIVED, 202);
+});
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function handleLinkRequest(c: any, licencieId: string, input: { email: string | null; returnTo: z.infer<typeof PublicLinkTargetSchema> }): Promise<void> {
+  const supabase: DbClient = c.get("supabase");
+  const club: PublicClub = c.get("publicClub");
 
   const { data: licencie } = await supabase.from("licencies").select("id, first_name, last_name, email").eq("id", licencieId).eq("club_id", club.id).eq("active", true).maybeSingle();
-  if (!licencie) throw notFound("Licencié introuvable pour ce club.");
+  if (!licencie) return;
 
   const { data: activeTokens } = await supabase.from("licencie_public_tokens").select("id, email, created_at").eq("club_id", club.id).eq("licencie_id", licencie.id).is("revoked_at", null);
   const activeToken = (activeTokens ?? [])[0] ?? null;
-
   const knownEmail = licencie.email?.trim() || activeToken?.email?.trim() || null;
-  if (!knownEmail && activeToken) {
-    throw conflict("Ce nom a déjà été choisi sans adresse email. Demande à un·e responsable du club de réinitialiser ce profil.", "ALREADY_CLAIMED");
-  }
-  const returnTo = body.data.returnTo ?? "tables";
-
-  const typedEmail = body.data.email?.trim().toLowerCase() || null;
+  const { email: typedEmail, returnTo } = input;
 
   if (!knownEmail) {
-    // Fiche sans adresse : n'importe qui peut chercher ce nom. Rien n'est
-    // envoyé ni écrit sur la fiche tant que le club n'a pas validé.
-    if (!typedEmail) throw badRequest("Indique ton adresse email pour recevoir ton lien personnel.", "EMAIL_REQUIRED");
+    if (activeToken || !typedEmail) return;
     await createClaimRequest(c, { licencie, email: typedEmail, returnTo, knownEmail: null });
-    return c.json({ sent: false as const, maskedEmail: null, pendingApproval: true as const }, 202);
+    return;
   }
 
   if (typedEmail && typedEmail !== knownEmail.toLowerCase()) {
@@ -317,26 +342,20 @@ publicTablesRouter.post("/licencies/:licencieId/request-link", async (c) => {
     // décide de lui envoyer ou non, pour éviter qu'un mec fasse envoyer 40
     // mails en mode troll »). Rien n'est envoyé avant sa décision.
     await createClaimRequest(c, { licencie, email: typedEmail, returnTo, knownEmail });
-    return c.json({ sent: false as const, maskedEmail: null, pendingApproval: true as const }, 202);
+    return;
   }
 
-  if (activeToken && Date.now() - new Date(activeToken.created_at).getTime() < PERSONAL_LINK_COOLDOWN_MS) {
-    throw tooManyRequests(`Un lien vient d'être envoyé à ${maskEmail(knownEmail)}. Vérifie ta boîte mail (et les spams) avant de redemander.`, "LINK_RECENTLY_SENT");
-  }
-
-  // Avant toute écriture : sans clé Resend, ne jamais révoquer un lien existant pour rien.
-  if (!isEmailConfigured()) throw serviceUnavailable("L'envoi d'email n'est pas encore configuré pour ce club. Contacte un·e responsable.", "EMAIL_NOT_CONFIGURED");
+  if (activeToken && Date.now() - new Date(activeToken.created_at).getTime() < PERSONAL_LINK_COOLDOWN_MS) return;
 
   // Adresse connue (rien saisi, ou la même) : le lien part là.
   await issuePersonalLink(supabase, { club, licencie, targetEmail: knownEmail, returnTo, baseUrl: resolvePublicAppBaseUrl(c.req.header("origin")), keepAppSessions: true });
-  return c.json({ sent: true as const, maskedEmail: maskEmail(knownEmail), pendingApproval: false as const });
-});
+}
 
 /**
  * Demande en attente pour une adresse que la fiche ne connaît pas : une par
  * fiche ET par adresse (la redemander ne recrée rien et ne renvoie aucun email
- * aux admins), 5 par heure et par IP, 20 par heure et par club. Une demande
- * expirée est réactivée. Les admins sont prévenus une fois par demande.
+ * aux admins). Une demande expirée est réactivée. Les admins sont prévenus une
+ * fois par demande. La limite de débit est posée par la route, avant tout.
  */
 async function createClaimRequest(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -345,11 +364,6 @@ async function createClaimRequest(
 ): Promise<void> {
   const supabase: DbClient = c.get("supabase");
   const club: PublicClub = c.get("publicClub");
-  const ip = clientIp(c.req.header("x-forwarded-for"));
-  if (!hitRateLimit(`claim:${ip}`, 5, 3_600_000) || !hitRateLimit(`claim-club:${club.id}`, 20, 3_600_000)) {
-    throw tooManyRequests("Trop de demandes d'affilée. Réessaie dans une heure ou contacte ton club.", "RATE_LIMITED");
-  }
-
   const { data: pending } = await supabase.from("licencie_claim_requests").select("id, expires_at").eq("club_id", club.id).eq("licencie_id", input.licencie.id).eq("requested_email", input.email).eq("status", "pending");
   const existing = (pending ?? [])[0] ?? null;
   const now = new Date();

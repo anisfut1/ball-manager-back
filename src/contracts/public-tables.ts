@@ -72,11 +72,12 @@ export const RequestPersonalLinkDtoSchema = z
 
 /** `maskedEmail` (ex: `c***@gmail.com`) : jamais l'adresse complète renvoyée à un visiteur anonyme. */
 /**
- * `sent` : lien envoyé à l'adresse déjà connue (`maskedEmail`). `pendingApproval` :
- * fiche sans adresse, la demande attend la validation d'un admin du club (rien n'est envoyé avant).
+ * Réponse UNIQUE de `request-link` : elle ne dit rien de la fiche. `sent`,
+ * `maskedEmail` et `pendingApproval` sont constants, gardés pour les types des
+ * clients ; seul `message` est à afficher.
  */
 export const RequestPersonalLinkResultDtoSchema = z
-  .object({ sent: z.boolean(), maskedEmail: z.string().nullable(), pendingApproval: z.boolean() })
+  .object({ sent: z.boolean(), maskedEmail: z.string().nullable(), pendingApproval: z.boolean(), message: z.string() })
   .openapi("RequestPersonalLinkResultDto");
 
 /** Demande de lien en attente (fiche sans adresse), vue par les admins du club. */
