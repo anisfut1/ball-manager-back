@@ -69,13 +69,20 @@ Mise en production : appliquer la migration
 
 ## Rattacher un licencié
 
-Après la recherche du nom, `POST /v1/public/clubs/{slug}/account/links` :
+Après la recherche du nom, `POST /v1/public/clubs/{slug}/account/links`. Le
+lien est **actif tout de suite** avec une preuve (`personal_link`, ou
+`email_match` si l'adresse VÉRIFIÉE du compte est connue sur la fiche). Sans
+preuve (`request`), il reste **`pending`** jusqu'à la validation du club, qui
+le passe en source `admin`. Un lien personnel d'une autre personne est refusé
+(`TOKEN_MISMATCH`).
 
-le lien est **actif tout de suite**, sans validation du club (décision du
-club pilote, 28/11/2026). La `source` garde la trace de la preuve éventuelle
-(`personal_link`, `email_match` si l'adresse VÉRIFIÉE est connue sur la fiche,
-sinon `request`) pour l'écran du club. Un lien personnel d'une autre personne
-reste refusé (`TOKEN_MISMATCH`). `pending` n'est plus produit.
+**Un lien non validé n'ouvre rien** : le compte voit ce que voit un visiteur
+anonyme, y compris sur la fiche demandée. Les routes personnelles répondent
+`403 LINK_REQUIRES_CLUB_VALIDATION`, aucune notification n'est envoyée, et
+`GET …/account` ne renvoie que le prénom et l'initiale (`status: "pending"`,
+`teamId: null`). La contrainte `account_licencie_links_request_not_active`
+interdit `request` + `active` (migration
+`20261211120000_liens_request_sans_acces.sql`, à appliquer AVANT l'API).
 
 Le club garde la main après coup (`/v1/clubs/{clubId}/account-links`,
 club_admin ou correspondant) :
@@ -99,7 +106,7 @@ l'acceptation (`POST …/account/invites/accept`).
 
 `licencieFromRequest` (`src/modules/public/credential.ts`) accepte en premier
 `Authorization: Bearer <JWT>` : la personne active est choisie par `X-BM-As`
-parmi les licenciés ACTIFS du compte dans ce club (le premier par défaut).
+parmi les licenciés VALIDÉS du compte dans ce club (le premier par défaut).
 Un lien en attente ou refusé ne donne aucun droit ; le lien d'un club n'en
 donne aucun dans un autre.
 
@@ -107,7 +114,7 @@ donne aucun dans un autre.
 
 `PUT …/account/push-token` enregistre le jeton push de l'appareil (`platform` : `ios` par défaut, ou `android`) pour le
 compte. À l'envoi, les destinataires (des licenciés) sont résolus vers tous
-les comptes qui les suivent avec un lien actif : le père et la mère reçoivent
+les comptes qui les suivent avec un lien validé : le père et la mère reçoivent
 la convocation.
 
 Le jeton est enregistré avec la session Supabase (`session_id` du JWT) et
