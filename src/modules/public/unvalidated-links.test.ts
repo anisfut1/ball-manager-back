@@ -144,6 +144,7 @@ const OTHER_ROUTES = [
   "GET /matches/:matchId/documents",
   "GET /matches/:matchId/derogation",
   "GET /standings",
+  "GET /teams/:teamId/calendar.ics",
   "GET /table-leaderboard",
   "GET /players/:licencieId",
   "POST /team-life/action-center",
