@@ -123,8 +123,9 @@ psql -d scsb_isolation_test -v ON_ERROR_STOP=1 -f supabase/tests/00_local_postgr
 for f in supabase/migrations/*.sql; do
   # emarque_storage_bucket.sql référence storage.buckets (schéma Supabase
   # Storage, absent d'un Postgres vanilla) : sans objet, à ignorer ici, comme
-  # licencie_photos_bucket.sql.
-  [[ "$f" == *_bucket.sql ]] && continue
+  # licencie_photos_bucket.sql et licencie_photos_prive.sql. Le test
+  # licencie_photos_prive.sql demande ce schéma : option A seulement.
+  [[ "$f" == *_bucket.sql || "$f" == *_licencie_photos_prive.sql ]] && continue
   psql -d scsb_isolation_test -v ON_ERROR_STOP=1 -f "$f"
 done
 psql -d scsb_isolation_test -v ON_ERROR_STOP=1 -f supabase/tests/01_local_postgres_shim_after_migrations.sql
