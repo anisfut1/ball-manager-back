@@ -194,12 +194,12 @@ export async function pushTargets(db: DbClient, clubId: string, licencieIds: rea
 
 /**
  * Comptes (docs/ACCOUNTS.md) : tous les comptes qui suivent ces licenciés
- * (lien actif) et leurs iPhone dont la session existe encore. Une seule
+ * (lien actif et validé) et leurs iPhone dont la session existe encore. Une seule
  * requête pour le lot. En cas d'échec, une erreur est levée : jamais de repli
  * sur une lecture sans filtre de session.
  */
 async function accountPushTargets(db: DbClient, clubId: string, licencieIds: readonly string[]): Promise<PushTarget[]> {
-  const { data: links } = await db.from("account_licencie_links").select("user_id").eq("club_id", clubId).eq("status", "active").in("licencie_id", [...licencieIds]);
+  const { data: links } = await db.from("account_licencie_links").select("user_id").eq("club_id", clubId).eq("status", "active").neq("source", "request").in("licencie_id", [...licencieIds]);
   const userIds = [...new Set(((links ?? []) as { user_id: string }[]).map((l) => l.user_id))];
   if (userIds.length === 0) return [];
   const { data, error } = await db.rpc("account_push_targets", { p_club_id: clubId, p_user_ids: userIds });

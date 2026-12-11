@@ -4,7 +4,7 @@ import { licencieFromToken } from "./personal-token.js";
 import { looksLikeSessionSecret } from "../device-auth/secrets.js";
 import { resolveDeviceSession, type ResolvedDeviceSession } from "../device-auth/service.js";
 import { verifyAccessToken, type AuthUser } from "../../auth/jwt.js";
-import { activeLinks, isWeakLinkSource } from "../user-accounts/service.js";
+import { activeLinks, isWeakLinkSource, unvalidatedLicencieIds } from "../user-accounts/service.js";
 import type { LicencieSubject } from "./subject.js";
 
 /**
@@ -105,6 +105,12 @@ export async function licencieFromRequest(req: RequestLike, db: DbClient, clubId
     const wanted = req.header(ACT_AS_HEADER);
     const chosen = wanted ? links.find((l) => l.licencieId === wanted) : links[0];
     const licencieId = chosen?.licencieId;
+    if (!chosen || !licencieId) {
+      const unvalidated = await unvalidatedLicencieIds(db, clubId, account.id);
+      if (wanted ? unvalidated.includes(wanted) : unvalidated.length > 0) {
+        throw forbidden("Le club n'a pas encore validé ton rattachement.", "LINK_REQUIRES_CLUB_VALIDATION");
+      }
+    }
     if (!chosen || !licencieId) throw forbidden(ids.length === 0 ? "Ton compte ne suit encore aucun licencié de ce club." : "Ton compte ne suit pas cette personne.", ids.length === 0 ? "NO_LINKED_LICENCIE" : "NOT_LINKED");
     const { data } = await db.from("licencies").select("id, first_name, last_name, team_id").eq("id", licencieId).eq("club_id", clubId).maybeSingle();
     if (!data) throw forbidden("Ton compte ne suit pas cette personne.", "NOT_LINKED");
