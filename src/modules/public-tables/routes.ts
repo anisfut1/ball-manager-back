@@ -256,9 +256,6 @@ export async function issuePersonalLink(
     if (activeToken) await supabase.from("licencie_public_tokens").update({ revoked_at: null }).eq("id", activeToken.id);
     throw sendError;
   }
-
-  // Première adresse seulement, jamais l'écrasement d'une adresse existante.
-  if (!licencie.email) await supabase.from("licencies").update({ email: targetEmail }).eq("id", licencie.id).eq("club_id", club.id);
 }
 
 /**
@@ -273,7 +270,8 @@ export async function issuePersonalLink(
  *    actif) → l'email part TOUJOURS là, l'adresse saisie est ignorée
  *    (c'est aussi le "lien perdu ?") ;
  *  - aucune adresse connue et nom encore libre → l'adresse saisie est
- *    exigée, puis enregistrée sur la fiche du licencié après envoi réussi ;
+ *    exigée, et un club_admin décide : rien n'est envoyé avant, et
+ *    l'adresse n'est enregistrée sur la fiche qu'à sa validation ;
  *  - aucune adresse connue mais nom déjà choisi (ancien flux, lien affiché
  *    à l'écran) → refus : seul un·e responsable peut réinitialiser, sinon
  *    n'importe qui pourrait détourner ce profil avec sa propre adresse.
@@ -306,13 +304,11 @@ publicTablesRouter.post("/licencies/:licencieId/request-link", async (c) => {
   const typedEmail = body.data.email?.trim().toLowerCase() || null;
 
   if (!knownEmail) {
-    // Première connexion (fiche sans adresse) : lien envoyé directement à
-    // l'adresse saisie, enregistrée sur la fiche (retour du club, 2026-10-09 :
-    // « c'est sa première connexion, normalement ça lui envoie direct »).
+    // Fiche sans adresse : n'importe qui peut chercher ce nom. Rien n'est
+    // envoyé ni écrit sur la fiche tant que le club n'a pas validé.
     if (!typedEmail) throw badRequest("Indique ton adresse email pour recevoir ton lien personnel.", "EMAIL_REQUIRED");
-    if (!isEmailConfigured()) throw serviceUnavailable("L'envoi d'email n'est pas encore configuré pour ce club. Contacte un·e responsable.", "EMAIL_NOT_CONFIGURED");
-    await issuePersonalLink(supabase, { club, licencie, targetEmail: typedEmail, returnTo, baseUrl: resolvePublicAppBaseUrl(c.req.header("origin")) });
-    return c.json({ sent: true as const, maskedEmail: maskEmail(typedEmail), pendingApproval: false as const });
+    await createClaimRequest(c, { licencie, email: typedEmail, returnTo, knownEmail: null });
+    return c.json({ sent: false as const, maskedEmail: null, pendingApproval: true as const }, 202);
   }
 
   if (typedEmail && typedEmail !== knownEmail.toLowerCase()) {
@@ -345,7 +341,7 @@ publicTablesRouter.post("/licencies/:licencieId/request-link", async (c) => {
 async function createClaimRequest(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   c: any,
-  input: { licencie: { id: string; first_name: string; last_name: string }; email: string; returnTo: string; knownEmail: string },
+  input: { licencie: { id: string; first_name: string; last_name: string }; email: string; returnTo: string; knownEmail: string | null },
 ): Promise<void> {
   const supabase: DbClient = c.get("supabase");
   const club: PublicClub = c.get("publicClub");
@@ -377,7 +373,7 @@ async function createClaimRequest(
     club: { name: club.name, logoUrl: club.logoUrl, accentColor: club.accentColor },
     licencieName: `${input.licencie.first_name} ${input.licencie.last_name}`,
     email: input.email,
-    knownEmail: maskEmail(input.knownEmail),
+    knownEmail: input.knownEmail ? maskEmail(input.knownEmail) : null,
     link: appLinks(c.req.header("origin")).clubAdminPlayers(club.slug),
   });
   await Promise.all(emails.map((to) => sendEmail({ to, fromName: PLATFORM_NAME, ...message }).catch((error) => logError("Envoi de la demande de lien échoué", error, { clubId: club.id }))));

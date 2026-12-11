@@ -188,7 +188,7 @@ tableAssignmentsRouter.get("/public-access", requireClubRole("club_admin"), asyn
 /**
  * GET .../table-assignments/public-access/claims — demandes de lien pour une
  * fiche sans adresse (retour du club, 2026-10-08 : « si ce n'est pas son
- * mail, c'est l'admin qui décide »). En attente et non expirées seulement.
+ * mail, c'est l'admin qui décide »), fiches sans adresse connue comprises. En attente et non expirées seulement.
  */
 tableAssignmentsRouter.get("/public-access/claims", requireClubRole("club_admin"), async (c) => {
   const { club } = c.get("club");
@@ -237,7 +237,8 @@ tableAssignmentsRouter.post("/public-access/claims/:requestId/approve", requireC
     baseUrl: resolvePublicAppBaseUrl(c.req.header("origin")),
   });
   // Adresse validée par l'admin : elle devient celle de la fiche.
-  await db.from("licencies").update({ email: claim.requested_email }).eq("id", licencie.id).eq("club_id", club.id);
+  const { error: emailError } = await db.from("licencies").update({ email: claim.requested_email }).eq("id", licencie.id).eq("club_id", club.id);
+  if (emailError) throw new Error(`Enregistrement de l'adresse échoué : ${emailError.message}`);
   await db.from("licencie_claim_requests").update({ status: "approved", decided_by: user.id, decided_at: new Date().toISOString(), requested_email: null }).eq("id", claim.id);
   return c.json({ approved: true as const });
 });

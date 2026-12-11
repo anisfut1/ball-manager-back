@@ -290,15 +290,13 @@ describe("POST .../licencies/:licencieId/request-link — retour du club : \"il 
     expect(sentEmails[0]!.to).toEqual(["vrai.thomas@example.test"]);
   });
 
-  it("première connexion (fiche sans adresse) : lien envoyé directement à l'adresse saisie, enregistrée sur la fiche — retour du club, 2026-10-09", async () => {
+  it("fiche sans adresse : rien n'est envoyé ni écrit, la demande attend la validation du club", async () => {
     const res = await requestLink(THOMAS.id, { email: "Thomas@Example.test", returnTo: "derogations" });
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ sent: true, maskedEmail: "t***@example.test", pendingApproval: false });
-    expect(sentEmails).toHaveLength(1);
-    expect(sentEmails[0]!.to).toEqual(["thomas@example.test"]);
-    expect((await request(`/me?token=${tokenFromLastEmail()}`)).status).toBe(200);
-    expect(state.licencies.find((l) => l.id === THOMAS.id)?.email).toBe("thomas@example.test");
-    expect(state.claimRequests).toHaveLength(0);
+    expect(res.status).toBe(202);
+    expect(state.publicTokens).toHaveLength(0);
+    expect(sentEmails.flatMap((m) => m.to)).not.toContain("thomas@example.test");
+    expect(state.licencies.find((l) => l.id === THOMAS.id)?.email).toBeNull();
+    expect(state.claimRequests).toEqual([expect.objectContaining({ licencie_id: THOMAS.id, requested_email: "thomas@example.test", status: "pending" })]);
   });
 
   it("une nouvelle demande remplace l'ancien lien (l'ancien jeton est révoqué)", async () => {
@@ -521,6 +519,32 @@ describe("Adresse différente de celle de la fiche — retour du club, 2026-10-0
     expect(sentEmails[0]!.subject).toBe("Lien demandé pour Thomas Martin — à valider");
     expect(sentEmails[0]!.text).toContain("thomas@example.test");
     expect(sentEmails[0]!.text).toContain("http://localhost:3000/c/club-a/joueurs");
+  });
+
+  it.each([
+    ["ordinaire", {}],
+    ["staff", { public_admin: true }],
+  ])("fiche %s sans adresse : validation par le club, puis lien envoyé et adresse enregistrée", async (_label, flags) => {
+    state.licencies = [{ ...THOMAS, ...flags, email: null }, { ...LEA }];
+    expect((await requestLink(THOMAS.id, { email: "thomas@example.test" })).status).toBe(202);
+    expect(state.publicTokens).toHaveLength(0);
+    expect(sentEmails.map((m) => m.to)).toEqual([["admin@club-a.test"]]);
+    expect(sentEmails[0]!.text).toContain("Sa fiche n'a pas d'adresse");
+    expect(sentEmails[0]!.text).not.toContain("une autre adresse");
+    const [id] = await pendingIds();
+    sentEmails = [];
+
+    expect((await admin(`/${id}/approve`, { method: "POST" })).status).toBe(200);
+    expect(sentEmails.map((m) => m.to)).toEqual([["thomas@example.test"]]);
+    expect(state.licencies.find((l) => l.id === THOMAS.id)?.email).toBe("thomas@example.test");
+  });
+
+  it("l'envoi d'un lien n'écrit jamais l'adresse sur la fiche : seule la validation le fait", async () => {
+    state.licencies = [{ ...THOMAS, email: null }, { ...LEA }];
+    state.publicTokens = [{ id: "old", club_id: CLUB_A.id, licencie_id: THOMAS.id, token_hash: "old-hash", email: "porteur@example.test", created_at: "2026-09-29T10:00:00Z", revoked_at: null, revoked_by: null }];
+    await requestLink(THOMAS.id, {});
+    expect(sentEmails.map((m) => m.to)).toEqual([["porteur@example.test"]]);
+    expect(state.licencies.find((l) => l.id === THOMAS.id)?.email).toBeNull();
   });
 
   it("anti-troll : une demande déjà en attente ne renvoie aucun email ; 5 demandes par heure et par IP", async () => {
