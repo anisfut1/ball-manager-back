@@ -436,6 +436,41 @@ describe("request-link : une seule réponse, qui ne dit rien de la fiche", () =>
   });
 });
 
+describe("issued_via : chaque chemin d'émission note l'origine du lien", () => {
+  const admin = (path: string) => app.request(`/v1/clubs/${CLUB_A.id}/table-assignments/public-access${path}`, { method: "POST", headers: { authorization: "Bearer test-jwt", origin: "http://localhost:3000" } });
+  const origins = () => state.publicTokens.map((t) => (t as { issued_via?: string }).issued_via);
+
+  beforeEach(() => {
+    currentUserId = "u-admin";
+    state.memberships = [{ id: "m-admin", club_id: CLUB_A.id, user_id: "u-admin", status: "active" }] as never;
+    state.roles = [{ membership_id: "m-admin", role: "club_admin", scope_team_id: null }] as never;
+    authEmails = { "u-admin": "admin@club-a.test" };
+  });
+
+  it("renvoi à une adresse connue : resend_known_email", async () => {
+    await claim(THOMAS.id);
+    expect(origins()).toEqual(["resend_known_email"]);
+  });
+
+  it("demande validée par le club : admin_validation", async () => {
+    await requestLink(THOMAS.id, { email: "thomas@example.test" });
+    expect((await admin(`/claims/${state.claimRequests[0]!.id as string}/approve`)).status).toBe(200);
+    expect(origins()).toEqual(["admin_validation"]);
+  });
+
+  it("lien créé à l'affichage par un admin : admin_display ; le réafficher ne change rien", async () => {
+    expect((await admin(`/${THOMAS.id}/link`)).status).toBe(200);
+    expect((await admin(`/${THOMAS.id}/link`)).status).toBe(200);
+    expect(origins()).toEqual(["admin_display"]);
+  });
+
+  it("réafficher un lien existant garde son origine", async () => {
+    await claim(THOMAS.id);
+    expect((await admin(`/${THOMAS.id}/link`)).status).toBe(200);
+    expect(origins()).toEqual(["resend_known_email"]);
+  });
+});
+
 describe("GET .../derogations?token= — retour du club : dérogations publiques réservées aux admins du club", () => {
   const ADMIN_USER = "user-thomas";
 

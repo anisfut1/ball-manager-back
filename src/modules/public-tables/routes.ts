@@ -214,6 +214,8 @@ export async function issuePersonalLink(
     targetEmail: string;
     returnTo: string;
     baseUrl: string;
+    /** Chemin d'émission, noté sur le lien (obligatoire : aucun envoi sans origine). */
+    issuedVia: "resend_known_email" | "admin_validation";
     /**
      * Même propriétaire (adresse déjà connue) : les sessions de l'app iOS
      * passent sur le nouveau lien au lieu d'être déconnectées. Jamais pour
@@ -231,7 +233,7 @@ export async function issuePersonalLink(
 
   const token = generatePublicToken();
   const tokenHash = hashPublicToken(token);
-  const { error } = await supabase.from("licencie_public_tokens").insert({ club_id: club.id, licencie_id: licencie.id, token_hash: tokenHash, token_ciphertext: encryptPublicToken(token, club.id, licencie.id), email: targetEmail });
+  const { error } = await supabase.from("licencie_public_tokens").insert({ club_id: club.id, licencie_id: licencie.id, token_hash: tokenHash, token_ciphertext: encryptPublicToken(token, club.id, licencie.id), email: targetEmail, issued_via: input.issuedVia });
   if (error) {
     // Deux demandes simultanées pour le même nom : la seconde perd la course (index unique partiel), l'autre lien est le bon.
     if (error.code === "23505") throw tooManyRequests("Une demande de lien est déjà en cours pour ce nom. Réessaie dans une minute.", "LINK_RECENTLY_SENT");
@@ -348,7 +350,7 @@ async function handleLinkRequest(c: any, licencieId: string, input: { email: str
   if (activeToken && Date.now() - new Date(activeToken.created_at).getTime() < PERSONAL_LINK_COOLDOWN_MS) return;
 
   // Adresse connue (rien saisi, ou la même) : le lien part là.
-  await issuePersonalLink(supabase, { club, licencie, targetEmail: knownEmail, returnTo, baseUrl: resolvePublicAppBaseUrl(c.req.header("origin")), keepAppSessions: true });
+  await issuePersonalLink(supabase, { club, licencie, targetEmail: knownEmail, returnTo, baseUrl: resolvePublicAppBaseUrl(c.req.header("origin")), keepAppSessions: true, issuedVia: "resend_known_email" });
 }
 
 /**

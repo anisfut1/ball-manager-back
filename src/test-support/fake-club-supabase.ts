@@ -251,6 +251,7 @@ export interface FakePublicTokenRow {
   revoked_by: string | null;
   /** Absent = ligne de test historique, jamais expirée (la colonne réelle est NOT NULL, défaut now()+7 j). */
   expires_at?: string;
+  issued_via?: "resend_known_email" | "admin_validation" | "admin_display" | null;
 }
 
 export interface FakeFbiJobRow {

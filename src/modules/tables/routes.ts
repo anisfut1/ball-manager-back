@@ -234,6 +234,7 @@ tableAssignmentsRouter.post("/public-access/claims/:requestId/approve", requireC
     licencie: { id: licencie.id, first_name: licencie.first_name, email: licencie.email ?? null },
     targetEmail: claim.requested_email,
     returnTo: claim.return_to,
+    issuedVia: "admin_validation",
     baseUrl: resolvePublicAppBaseUrl(c.req.header("origin")),
   });
   // Adresse validée par l'admin : elle devient celle de la fiche.
