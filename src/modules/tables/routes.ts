@@ -199,14 +199,14 @@ tableAssignmentsRouter.get("/public-access/claims", requireClubRole("club_admin"
   const now = new Date().toISOString();
   const pending = (rows ?? []).filter((r) => r.expires_at > now);
   const ids = [...new Set(pending.map((r) => r.licencie_id))];
-  const { data: licencies } = ids.length ? await db.from("licencies").select("id, first_name, last_name").eq("club_id", club.id).in("id", ids) : { data: [] as { id: string; first_name: string; last_name: string }[] };
+  const { data: licencies } = ids.length ? await db.from("licencies").select("id, first_name, last_name, email").eq("club_id", club.id).in("id", ids) : { data: [] as { id: string; first_name: string; last_name: string; email: string | null }[] };
   const byId = new Map((licencies ?? []).map((l) => [l.id, l]));
   const requests = pending
     .filter((r) => byId.has(r.licencie_id))
     .sort((a, b) => a.created_at.localeCompare(b.created_at))
     .map((r) => {
       const l = byId.get(r.licencie_id)!;
-      return { id: r.id, licencie: { id: l.id, firstName: l.first_name, lastName: l.last_name }, requestedEmail: r.requested_email, createdAt: r.created_at, expiresAt: r.expires_at };
+      return { id: r.id, licencie: { id: l.id, firstName: l.first_name, lastName: l.last_name }, requestedEmail: r.requested_email, licencieHasEmail: Boolean(l.email?.trim()), createdAt: r.created_at, expiresAt: r.expires_at };
     });
   return c.json({ requests });
 });

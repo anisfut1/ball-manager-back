@@ -721,6 +721,51 @@ describe("Adresse différente de celle de la fiche — retour du club, 2026-10-0
     expect(res.status).toBe(409);
     expect(((await res.json()) as { error: { code: string } }).error.code).toBe("EXPIRED");
   });
+
+  /** File vue par l'admin : corps brut (pour chercher une fuite) et demandes. */
+  const queue = async () => {
+    const res = await admin("");
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    return { body, requests: (JSON.parse(body) as { requests: Record<string, unknown>[] }).requests };
+  };
+
+  it("licencieHasEmail vaut true si la fiche a une adresse, sans jamais la renvoyer", async () => {
+    await requestLink(THOMAS.id, { email: "thomas@example.test" });
+    const { body, requests } = await queue();
+    expect(requests).toEqual([expect.objectContaining({ licencieHasEmail: true, requestedEmail: "thomas@example.test" })]);
+    expect(body).not.toContain("ancien.thomas@example.test");
+    expect(Object.keys(requests[0]!.licencie as object).sort()).toEqual(["firstName", "id", "lastName"]);
+  });
+
+  it.each([
+    ["null", null],
+    ["chaîne vide", ""],
+    ["espaces seuls", "   "],
+  ])("licencieHasEmail vaut false si l'adresse de la fiche est absente (%s)", async (_label, email) => {
+    state.licencies = [{ ...THOMAS, email }, { ...LEA }];
+    await requestLink(THOMAS.id, { email: "thomas@example.test" });
+    expect((await queue()).requests).toEqual([expect.objectContaining({ licencieHasEmail: false })]);
+  });
+
+  it("licencieHasEmail est calculé à la lecture, pas figé à la création de la demande", async () => {
+    state.licencies = [{ ...THOMAS, email: null }, { ...LEA }];
+    await requestLink(THOMAS.id, { email: "thomas@example.test" });
+    state.licencies = [{ ...THOMAS, email: "ajoutee.apres@example.test" }, { ...LEA }];
+    const { body, requests } = await queue();
+    expect(requests).toEqual([expect.objectContaining({ licencieHasEmail: true })]);
+    expect(body).not.toContain("ajoutee.apres@example.test");
+  });
+
+  it("droits de la file inchangés : 401 sans session, 403 pour un coach, rien sur la fiche", async () => {
+    await requestLink(THOMAS.id, { email: "thomas@example.test" });
+    const anonymous = await app.request(`/v1/clubs/${CLUB_A.id}/table-assignments/public-access/claims`);
+    expect(anonymous.status).toBe(401);
+    currentUserId = "u-coach";
+    const coach = await admin("");
+    expect(coach.status).toBe(403);
+    for (const res of [anonymous, coach]) expect(await res.text()).not.toContain("licencieHasEmail");
+  });
 });
 
 describe("Réinitialisation admin — retour du club : \"sinon faut faire une demande admin\"", () => {
