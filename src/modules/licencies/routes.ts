@@ -335,8 +335,8 @@ licenciesRouter.post("/:licencieId/photo", async (c) => {
   if (content.length > MAX_LICENCIE_PHOTO_BYTES) throw badRequest("Photo trop lourde (512 Ko maximum après compression).");
 
   const previousPhoto = licencie.photo_url;
-  const url = await uploadLicenciePhoto(serviceSupabase, club.id, licencie.id, content, contentType as LicenciePhotoType);
-  const { data, error } = await serviceSupabase.from("licencies").update({ photo_url: url }).eq("id", licencie.id).eq("club_id", club.id).select(LICENCIE_COLUMNS).single();
+  const path = await uploadLicenciePhoto(serviceSupabase, club.id, licencie.id, content, contentType as LicenciePhotoType);
+  const { data, error } = await serviceSupabase.from("licencies").update({ photo_url: path }).eq("id", licencie.id).eq("club_id", club.id).select(LICENCIE_COLUMNS).single();
   if (error) throw new Error(`Mise à jour de la photo échouée : ${error.message}`);
   await removeStoredLicenciePhoto(serviceSupabase, previousPhoto, club.id).catch(() => undefined);
   return c.json(await withPhoto(c, club, data));

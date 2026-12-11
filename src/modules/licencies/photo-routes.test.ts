@@ -167,6 +167,32 @@ describe("sorties de photo — espace public", () => {
   });
 });
 
+describe("envoi et suppression", () => {
+  const photo = { contentType: "image/webp", data: Buffer.from("image").toString("base64") };
+
+  it("envoi : chemin seul en base, cache d'une heure, URL signée en réponse, ancienne photo supprimée", async () => {
+    const res = await call(`${admin}/licencies/${KID}/photo`, { account: "admin" }, "POST", photo);
+    expect(res.status).toBe(200);
+    const saved = state.licencies.find((l) => l.id === KID)!.photo_url!;
+    expect(saved).toMatch(new RegExp(`^${CLUB.id}/${KID}/[0-9a-f-]{36}\\.webp$`));
+    expect(state.storageUploads).toEqual([{ bucket: "licencie-photos", path: saved, contentType: "image/webp", cacheControl: "3600" }]);
+    expect((JSON.parse(res.raw) as { photoUrl: string }).photoUrl).toContain(`/object/sign/licencie-photos/${saved}?token=`);
+    expect(res.cache).toBe("private, no-store");
+    expect(state.storageRemovals).toEqual([{ bucket: "licencie-photos", paths: [`${CLUB.id}/${KID}/p.webp`] }]);
+  });
+
+  it.each([
+    ["URL publique", stored(KID)],
+    ["chemin seul", `${CLUB.id}/${KID}/p.webp`],
+  ])("suppression (%s) : fichier retiré, `null`", async (_label, value) => {
+    state.licencies = state.licencies.map((l) => (l.id === KID ? { ...l, photo_url: value } : l));
+    const res = await call(`${admin}/licencies/${KID}/photo`, { account: "admin" }, "DELETE");
+    expect(res.status).toBe(200);
+    expect(JSON.parse(res.raw)).toMatchObject({ photoUrl: null });
+    expect(state.storageRemovals).toEqual([{ bucket: "licencie-photos", paths: [`${CLUB.id}/${KID}/p.webp`] }]);
+  });
+});
+
 describe("signature par lot", () => {
   it.each([
     ["vie d'équipe du match", `${admin}/team-life/matches/${NEXT}`],

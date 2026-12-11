@@ -3,9 +3,9 @@ import type { DbClient } from "../db/client.js";
 
 /**
  * Photos de fiches joueurs (retour du club, 2026-10-08 : "insérer des
- * photos png/jpeg, compressées au max, stockées"). Bucket PUBLIC en lecture
- * (affichage direct), écrit uniquement par l'API (rôle service). Chemin
- * aléatoire `club/licencié/uuid.ext` : jamais devinable.
+ * photos png/jpeg, compressées au max, stockées"). Écrites uniquement par
+ * l'API (rôle service), au chemin aléatoire `club/licencié/uuid.ext`, et
+ * servies par URL signée (voir `modules/licencies/photos.ts`).
  */
 export const LICENCIE_PHOTOS_BUCKET = "licencie-photos";
 
@@ -15,11 +15,15 @@ export const MAX_LICENCIE_PHOTO_BYTES = 512 * 1024;
 export const LICENCIE_PHOTO_TYPES = { "image/webp": "webp", "image/jpeg": "jpg", "image/png": "png" } as const;
 export type LicenciePhotoType = keyof typeof LICENCIE_PHOTO_TYPES;
 
+/** Cache navigateur / CDN d'une photo envoyée : pas plus long que la durée d'une URL signée. */
+const PHOTO_CACHE_SECONDS = "3600";
+
+/** Dépose la photo et renvoie son CHEMIN dans le bucket (ce qui est enregistré dans `photo_url`). */
 export async function uploadLicenciePhoto(supabase: DbClient, clubId: string, licencieId: string, content: Buffer, contentType: LicenciePhotoType): Promise<string> {
   const path = `${clubId}/${licencieId}/${randomUUID()}.${LICENCIE_PHOTO_TYPES[contentType]}`;
-  const { error } = await supabase.storage.from(LICENCIE_PHOTOS_BUCKET).upload(path, content, { contentType, upsert: false, cacheControl: "31536000" });
+  const { error } = await supabase.storage.from(LICENCIE_PHOTOS_BUCKET).upload(path, content, { contentType, upsert: false, cacheControl: PHOTO_CACHE_SECONDS });
   if (error) throw new Error(`Enregistrement de la photo échoué : ${error.message}`);
-  return supabase.storage.from(LICENCIE_PHOTOS_BUCKET).getPublicUrl(path).data.publicUrl;
+  return path;
 }
 
 /** Durée de validité d'une URL signée : une adresse copiée cesse de fonctionner au bout d'une heure. */
