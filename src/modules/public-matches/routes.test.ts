@@ -243,3 +243,109 @@ describe("GET /v1/public/clubs/:clubSlug/standings — classements FFBB (retour 
     expect(body.standings).toEqual([]);
   });
 });
+
+describe("GET /v1/public/clubs/:clubSlug/teams/:teamId/calendar.ics — flux iCal", () => {
+  const TEAM = "10000000-0000-4000-8000-000000000001";
+  const OTHER_TEAM = "10000000-0000-4000-8000-000000000002";
+  const CLUB_B_TEAM = "10000000-0000-4000-8000-000000000003";
+  const UNKNOWN_TEAM = "10000000-0000-4000-8000-000000000009";
+  const DAY_MS = 86_400_000;
+
+  const daysFromNow = (days: number) => new Date(Date.now() + days * DAY_MS).toISOString();
+  const match = (id: string, days: number | null, patch: Partial<FakeMatchRow> = {}): FakeMatchRow => ({
+    ...MATCH_A,
+    id,
+    team_id: TEAM,
+    match_datetime: days === null ? null : daysFromNow(days),
+    ...patch,
+  });
+  const uids = (ics: string) => [...ics.matchAll(/^UID:match-(.+)@ball-manager\.fr\r$/gm)].map((m) => m[1]);
+  const withoutStamp = (ics: string) => ics.replace(/^DTSTAMP:.*\r\n/gm, "");
+  const calendar = (teamId: string, init: RequestInit = {}) => request(`/teams/${teamId}/calendar.ics`, init);
+
+  beforeEach(() => {
+    state = makeFakeClubSupabaseState({
+      clubs: [{ ...CLUB_A }, { ...CLUB_B }],
+      teams: [
+        { ...TEAM_U13M, id: TEAM },
+        { ...TEAM_U13M, id: OTHER_TEAM, name: "U15 F", sexe: "F" },
+        { ...TEAM_U13M, id: CLUB_B_TEAM, club_id: CLUB_B.id },
+      ],
+      matches: [
+        match("recent", -29),
+        match("next", 7),
+        match("too-old", -31),
+        match("undated", null),
+        match("other-team", 7, { team_id: OTHER_TEAM }),
+        match("other-club", 7, { club_id: CLUB_B.id, team_id: CLUB_B_TEAM }),
+      ],
+    });
+  });
+
+  it("répond 200 en text/calendar avec ses en-têtes", async () => {
+    const res = await calendar(TEAM);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toBe("text/calendar; charset=utf-8");
+    expect(res.headers.get("Content-Disposition")).toBe('inline; filename="calendar.ics"');
+    expect(res.headers.get("Cache-Control")).toBe("public, max-age=900, s-maxage=3600, stale-while-revalidate=86400");
+    expect(res.headers.get("X-Robots-Tag")).toBe("noindex");
+    expect(res.headers.get("Vary") ?? "").not.toContain("Authorization");
+    const body = await res.text();
+    expect(body.startsWith("BEGIN:VCALENDAR\r\n")).toBe(true);
+    expect(body).toContain("X-WR-CALNAME:Club A Basket — U13 M\r\n");
+    expect(body).toContain("URL:http://localhost:3000/public/club-a/matchs/next\r\n");
+  });
+
+  it("renvoie le même flux avec ou sans identifiants", async () => {
+    const anonymous = await (await calendar(TEAM)).text();
+    const identified = await calendar(TEAM, { headers: { Authorization: "Bearer test-token", "X-Personal-Link-Token": "test-token", Origin: "https://ailleurs.example.test" } });
+    expect(identified.status).toBe(200);
+    expect(withoutStamp(await identified.text())).toBe(withoutStamp(anonymous));
+  });
+
+  it("répond le même 404 pour un club inconnu et pour toute équipe introuvable", async () => {
+    const responses = await Promise.all([
+      app.request(`/v1/public/clubs/club-inconnu/teams/${TEAM}/calendar.ics`),
+      calendar(UNKNOWN_TEAM),
+      calendar("pas-un-uuid"),
+      calendar(CLUB_B_TEAM),
+    ]);
+    const seen = await Promise.all(
+      responses.map(async (r) => {
+        const headers: [string, string][] = [];
+        r.headers.forEach((value, name) => headers.push([name, value]));
+        return { status: r.status, headers, body: await r.text() };
+      }),
+    );
+    expect(seen[0]!.status).toBe(404);
+    for (const other of seen.slice(1)) expect(other).toEqual(seen[0]);
+  });
+
+  it("contient les matchs datés de cette équipe depuis 30 jours, comme la liste publique", async () => {
+    const ics = await (await calendar(TEAM)).text();
+    expect(uids(ics)).toEqual(["recent", "next"]);
+
+    const list = await request(`/matches?teamId=${TEAM}&from=${encodeURIComponent(daysFromNow(-30))}`);
+    const { matches } = (await list.json()) as { matches: { id: string; matchDatetime: string | null }[] };
+    expect(uids(ics)).toEqual(matches.filter((m) => m.matchDatetime).map((m) => m.id));
+  });
+
+  it("répond un calendrier sans événement pour une équipe sans match", async () => {
+    state.matches = [];
+    const res = await calendar(TEAM);
+    expect(res.status).toBe(200);
+    expect(await res.text()).not.toContain("VEVENT");
+  });
+
+  it("ne contient aucune donnée de personne", async () => {
+    const person = { club_id: CLUB_A.id, match_id: "next", team_side: "home", licencie_id: null, role: "principal" };
+    state.matchParticipants = [{ ...person, id: "p1", first_name: "SENTINEL_PLAYER", last_name: "SENTINEL_PLAYER" }];
+    state.matchCoaches = [{ ...person, id: "c1", first_name: "SENTINEL_COACH", last_name: "SENTINEL_COACH" }];
+    state.licencies = [{ id: "l1", club_id: CLUB_A.id, team_id: TEAM, first_name: "SENTINEL_PLAYER", last_name: "SENTINEL_COACH", email: "sentinel@example.test" } as never];
+    Object.assign(state.matches[1]!, { coach: "SENTINEL_COACH", email: "sentinel@example.test" });
+
+    const ics = await (await calendar(TEAM)).text();
+    expect(uids(ics)).toContain("next");
+    expect(ics).not.toMatch(/SENTINEL|sentinel@/);
+  });
+});
