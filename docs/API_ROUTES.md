@@ -1,7 +1,7 @@
 # Inventaire des routes de l'API
 
 > Fichier **généré** par `npm run docs:routes` (ops/docs/generate-routes-doc.ts) — ne pas modifier à la main.
-> 227 routes montées dans le code, 219 décrites dans le contrat OpenAPI (`/openapi.json`, `/docs`).
+> 228 routes montées dans le code, 220 décrites dans le contrat OpenAPI (`/openapi.json`, `/docs`).
 
 Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits vérifiés par club ; **Public** = sans compte ; **Public (lien perso si action)** = lecture libre, écriture avec le jeton du lien personnel ; **Secret cron** = `CRON_SECRET`.
 
@@ -438,6 +438,7 @@ Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits v
 | Méthode | Route | Accès | Description |
 |---|---|---|---|
 | GET | `/v1/public/clubs/:clubSlug/teams` | Public (lien perso si action) | Équipes du club (pour le filtre de la liste des matchs) |
+| GET | `/v1/public/clubs/:clubSlug/teams/:teamId/calendar.ics` | Public (lien perso si action) | Flux iCal (RFC 5545) des matchs de l'équipe, des 30 derniers jours aux matchs à venir (200 au plus), à abonner dans un agenda |
 
 ## Technique
 

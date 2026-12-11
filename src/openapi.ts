@@ -780,6 +780,16 @@ registry.registerPath({
 
 registry.registerPath({
   method: "get",
+  path: "/v1/public/clubs/{clubSlug}/teams/{teamId}/calendar.ics",
+  request: { params: clubSlugParam.extend({ teamId: z.string().uuid() }) },
+  responses: {
+    200: { description: "Flux iCal (RFC 5545) des matchs de l'équipe, des 30 derniers jours aux matchs à venir (200 au plus), à abonner dans un agenda", content: { "text/calendar": { schema: z.string() } } },
+    404: jsonResponse("Introuvable (club ou équipe, sans distinction)", ErrorEnvelopeSchema),
+  },
+});
+
+registry.registerPath({
+  method: "get",
   path: "/v1/public/clubs/{clubSlug}/matches",
   request: { params: clubSlugParam, query: MatchesQueryDtoSchema },
   responses: {

@@ -1,6 +1,10 @@
 import { Hono } from "hono";
+import { z } from "zod";
 import type { DbClient } from "../../db/client.js";
-import { badRequest } from "../../api-error.js";
+import { badRequest, notFound } from "../../api-error.js";
+import { appLinks } from "../../links/links.js";
+import { formatTeamNameWithGender } from "../../util/team-name.js";
+import { buildTeamCalendarIcs } from "./ics.js";
 import { resolvePublicClub, type PublicClub } from "../public/club-resolver.js";
 import { photoSigner } from "../licencies/photos.js";
 import { listMatchesForClub, loadMatchDetails } from "../matches/shared.js";
@@ -65,6 +69,46 @@ publicMatchesRouter.get("/teams", async (c) => {
   }));
 
   return c.json({ teams });
+});
+
+/** Matchs passés gardés dans le flux iCal ; aucune borne vers l'avenir. */
+const CALENDAR_PAST_DAYS = 30;
+
+/**
+ * GET /v1/public/clubs/:clubSlug/teams/:teamId/calendar.ics — flux iCal des
+ * matchs d'une équipe, à abonner dans un agenda. Mêmes matchs que la liste
+ * publique (`listMatchesForClub`), aucune donnée de personne, la session est
+ * ignorée : la réponse peut donc être mise en cache.
+ */
+publicMatchesRouter.get("/teams/:teamId/calendar.ics", async (c) => {
+  const club = c.get("publicClub");
+  const db = c.get("supabase");
+  // Équipe inconnue, d'un autre club ou identifiant invalide : le même 404 qu'un club inconnu.
+  const teamId = z.string().uuid().safeParse(c.req.param("teamId"));
+  if (!teamId.success) throw notFound("Club introuvable.");
+  const { data: team, error } = await db.from("teams").select("id, name, sexe").eq("club_id", club.id).eq("id", teamId.data).maybeSingle();
+  if (error) throw new Error(`Lecture de l'équipe échouée : ${error.message}`);
+  if (!team) throw notFound("Club introuvable.");
+
+  const now = new Date();
+  const from = new Date(now.getTime() - CALENDAR_PAST_DAYS * 86_400_000).toISOString();
+  const { matches } = await listMatchesForClub(db, club, { teamId: teamId.data, from, limit: "200" });
+  // Sans l'origine de la requête : le corps mis en cache ne dépend pas de l'appelant.
+  const links = appLinks();
+  const ics = buildTeamCalendarIcs({
+    clubName: club.name,
+    teamName: formatTeamNameWithGender(team.name, team.sexe),
+    matches,
+    now,
+    matchUrl: (matchId) => links.match(club.slug, matchId),
+  });
+
+  return c.body(ics, 200, {
+    "Content-Type": "text/calendar; charset=utf-8",
+    "Content-Disposition": 'inline; filename="calendar.ics"',
+    "Cache-Control": "public, max-age=900, s-maxage=3600, stale-while-revalidate=86400",
+    "X-Robots-Tag": "noindex",
+  });
 });
 
 /** GET /v1/public/clubs/:clubSlug/matches — mêmes filtres/pagination que `GET /v1/clubs/:clubId/matches` (voir `matches/shared.ts#listMatchesForClub`). */
