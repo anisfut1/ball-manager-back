@@ -107,7 +107,7 @@ Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits v
 | GET | `/v1/clubs/:clubId/licencies/:licencieId` | Compte connecté | Fiche joueur : identité, historique des matchs, statistiques par match |
 | DELETE | `/v1/clubs/:clubId/licencies/:licencieId/photo` | Compte connecté | Photo retirée |
 | POST | `/v1/clubs/:clubId/licencies/:licencieId/photo` | Compte connecté | Photo enregistrée, fiche à jour |
-| PATCH | `/v1/clubs/:clubId/licencies/:licencieId/profile` | Compte connecté | Profil mis à jour (champs admin, ou contact/photo si le licencié lui-même) |
+| PATCH | `/v1/clubs/:clubId/licencies/:licencieId/profile` | Compte connecté | Profil mis à jour (champs admin, ou contact si le licencié lui-même ; photoUrl ignoré) |
 | POST | `/v1/clubs/:clubId/licencies/auto-assign-teams` | Compte connecté | Répartition terminée (total/assigned/skipped) |
 | POST | `/v1/clubs/:clubId/licencies/import` | Compte connecté | Import terminé (total/inserted/skipped) |
 | POST | `/v1/clubs/:clubId/licencies/import/fbi` | Compte connecté | Mise à jour demandée |
