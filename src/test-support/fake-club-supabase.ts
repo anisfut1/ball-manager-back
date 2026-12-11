@@ -1312,7 +1312,8 @@ export function buildFakeClubSupabase(state: FakeClubSupabaseState): any {
             (rows) => (state.claimRequests = rows),
             {
               defaults: () => ({ status: "pending", return_to: "accueil", expires_at: new Date(Date.now() + 14 * 86_400_000).toISOString(), decided_by: null, decided_at: null }),
-              unique: (row, rows) => row.status === "pending" && rows.some((r) => r.licencie_id === row.licencie_id && r.status === "pending"),
+              // Index unique partiel : une demande en attente par fiche ET par adresse.
+              unique: (row, rows) => row.status === "pending" && rows.some((r) => r.licencie_id === row.licencie_id && r.status === "pending" && String(r.requested_email).toLowerCase() === String(row.requested_email).toLowerCase()),
             },
           );
         default:

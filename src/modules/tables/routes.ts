@@ -240,6 +240,14 @@ tableAssignmentsRouter.post("/public-access/claims/:requestId/approve", requireC
   const { error: emailError } = await db.from("licencies").update({ email: claim.requested_email }).eq("id", licencie.id).eq("club_id", club.id);
   if (emailError) throw new Error(`Enregistrement de l'adresse échoué : ${emailError.message}`);
   await db.from("licencie_claim_requests").update({ status: "approved", decided_by: user.id, decided_at: new Date().toISOString(), requested_email: null }).eq("id", claim.id);
+  // La fiche est attribuée : les autres demandes en attente sur elle sont refusées.
+  const { error: othersError } = await db
+    .from("licencie_claim_requests")
+    .update({ status: "rejected", decided_by: user.id, decided_at: new Date().toISOString(), requested_email: null })
+    .eq("club_id", club.id)
+    .eq("licencie_id", licencie.id)
+    .eq("status", "pending");
+  if (othersError) throw new Error(`Refus des autres demandes échoué : ${othersError.message}`);
   return c.json({ approved: true as const });
 });
 

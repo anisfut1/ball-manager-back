@@ -547,13 +547,34 @@ describe("Adresse différente de celle de la fiche — retour du club, 2026-10-0
     expect(state.licencies.find((l) => l.id === THOMAS.id)?.email).toBeNull();
   });
 
-  it("anti-troll : une demande déjà en attente ne renvoie aucun email ; 5 demandes par heure et par IP", async () => {
-    expect((await requestLink(THOMAS.id, { email: "a@example.test" })).status).toBe(202);
-    expect((await requestLink(THOMAS.id, { email: "b@example.test" })).status).toBe(202);
-    expect(sentEmails).toHaveLength(1);
-    expect(state.claimRequests).toHaveLength(1);
-    for (let i = 0; i < 3; i++) await requestLink(LEA.id, { email: "c@example.test" });
-    expect((await requestLink(LEA.id, { email: "c@example.test" })).status).toBe(429);
+  it("une demande en attente par adresse : un tiers n'étouffe pas la demande du vrai licencié ; toutes sont dans la file", async () => {
+    await requestLink(THOMAS.id, { email: "tiers@example.test" });
+    await requestLink(THOMAS.id, { email: "thomas@example.test" });
+    await requestLink(THOMAS.id, { email: "Thomas@Example.test" });
+    expect(await pendingIds()).toHaveLength(2);
+    expect(state.claimRequests.map((r) => r.requested_email).sort()).toEqual(["thomas@example.test", "tiers@example.test"]);
+    expect(sentEmails).toHaveLength(2);
+  });
+
+  it("anti-troll : 5 demandes par heure et par IP", async () => {
+    for (let i = 0; i < 5; i++) expect((await requestLink(LEA.id, { email: `c${i}@example.test` })).status).toBe(202);
+    expect((await requestLink(LEA.id, { email: "c5@example.test" })).status).toBe(429);
+  });
+
+  it("valider une demande refuse les autres demandes en attente de la même fiche, pas celles des autres", async () => {
+    await requestLink(THOMAS.id, { email: "tiers@example.test" });
+    await requestLink(THOMAS.id, { email: "thomas@example.test" });
+    await requestLink(LEA.id, { email: "lea@example.test" });
+    const mine = state.claimRequests.find((r) => r.requested_email === "thomas@example.test")!.id as string;
+    sentEmails = [];
+
+    expect((await admin(`/${mine}/approve`, { method: "POST" })).status).toBe(200);
+    expect(sentEmails.map((m) => m.to)).toEqual([["thomas@example.test"]]);
+    expect(state.claimRequests.filter((r) => r.licencie_id === THOMAS.id).map((r) => [r.status, r.requested_email, r.decided_by])).toEqual([
+      ["rejected", null, "u-admin"],
+      ["approved", null, "u-admin"],
+    ]);
+    expect(await pendingIds()).toEqual([state.claimRequests.find((r) => r.licencie_id === LEA.id)!.id]);
   });
 
   it("l'admin approuve : le lien part à l'adresse demandée, qui remplace l'ancienne sur la fiche ; la demande disparaît", async () => {

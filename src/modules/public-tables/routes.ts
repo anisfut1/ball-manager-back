@@ -333,10 +333,10 @@ publicTablesRouter.post("/licencies/:licencieId/request-link", async (c) => {
 });
 
 /**
- * Demande en attente pour une adresse différente de celle de la fiche : une seule par fiche (les
- * suivantes ne recréent rien et ne renvoient aucun email aux admins), 5 par
- * heure et par IP, 20 par heure et par club. Une demande expirée est
- * réactivée. Les admins sont prévenus une fois par demande.
+ * Demande en attente pour une adresse que la fiche ne connaît pas : une par
+ * fiche ET par adresse (la redemander ne recrée rien et ne renvoie aucun email
+ * aux admins), 5 par heure et par IP, 20 par heure et par club. Une demande
+ * expirée est réactivée. Les admins sont prévenus une fois par demande.
  */
 async function createClaimRequest(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -350,18 +350,18 @@ async function createClaimRequest(
     throw tooManyRequests("Trop de demandes d'affilée. Réessaie dans une heure ou contacte ton club.", "RATE_LIMITED");
   }
 
-  const { data: pending } = await supabase.from("licencie_claim_requests").select("id, expires_at").eq("club_id", club.id).eq("licencie_id", input.licencie.id).eq("status", "pending");
+  const { data: pending } = await supabase.from("licencie_claim_requests").select("id, expires_at").eq("club_id", club.id).eq("licencie_id", input.licencie.id).eq("requested_email", input.email).eq("status", "pending");
   const existing = (pending ?? [])[0] ?? null;
   const now = new Date();
   if (existing && new Date(existing.expires_at) > now) return; // déjà en attente : rien de plus, aucun email
 
   const expiresAt = new Date(now.getTime() + 14 * 86_400_000).toISOString();
   if (existing) {
-    await supabase.from("licencie_claim_requests").update({ requested_email: input.email, return_to: input.returnTo, created_at: now.toISOString(), expires_at: expiresAt }).eq("id", existing.id);
+    await supabase.from("licencie_claim_requests").update({ return_to: input.returnTo, created_at: now.toISOString(), expires_at: expiresAt }).eq("id", existing.id);
   } else {
     const { error } = await supabase.from("licencie_claim_requests").insert({ club_id: club.id, licencie_id: input.licencie.id, requested_email: input.email, return_to: input.returnTo, expires_at: expiresAt });
     if (error) {
-      if (error.code === "23505") return; // une autre demande vient d'arriver pour cette fiche
+      if (error.code === "23505") return; // la même demande vient d'arriver
       throw new Error(`Enregistrement de la demande échoué : ${error.message}`);
     }
   }
