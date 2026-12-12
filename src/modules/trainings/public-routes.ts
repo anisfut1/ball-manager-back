@@ -165,7 +165,7 @@ const ACT_AS_PREFIX = "as:";
  * (`Authorization: Bearer …`) : entrées `as:<licencieId>`, chacune vérifiée
  * dans les licenciés du compte / de la session — jamais une autre personne.
  */
-async function peopleOf(db: DbClient, club: PublicClub, tokens: string[], granted: Map<string, { weakLink: boolean }> | null): Promise<{ people: Person[]; invalid: number[] }> {
+export async function peopleOf(db: DbClient, club: PublicClub, tokens: string[], granted: Map<string, { weakLink: boolean }> | null): Promise<{ people: Person[]; invalid: number[] }> {
   const people: Person[] = [];
   const invalid: number[] = [];
   await Promise.all(

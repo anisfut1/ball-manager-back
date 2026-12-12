@@ -4,11 +4,11 @@ import { hashPublicToken } from "../public-tables/token.js";
 import { formatTeamNameWithGender } from "../../util/team-name.js";
 import { resetRateLimits } from "../../security/rate-limit.js";
 import type { ActionCenterDto } from "../../contracts/trainings.js";
-import type { ClubPollAction } from "../../contracts/polls.js";
+import type { ClubPollAction, PollPublicDetailDto } from "../../contracts/polls.js";
 
 /** Sondages côté licencié : accueil « À faire », détail, réponse. Données fictives. */
 let state: FakeClubSupabaseState;
-const users: Record<string, string> = { parent: "parent@example.test", cleo: "cleo@example.test", solo: "solo@example.test", mixte: "mixte@example.test", autre: "autre@example.test" };
+const users: Record<string, string> = { parent: "parent@example.test", cleo: "cleo@example.test", solo: "solo@example.test", mixte: "mixte@example.test", autre: "autre@example.test", admin: "admin@example.test" };
 
 vi.mock("../../auth/jwt.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../auth/jwt.js")>();
@@ -27,6 +27,9 @@ vi.mock("../../db/client.js", () => ({
   createServiceSupabaseClient: () => buildFakeClubSupabase(state),
   createAnonSupabaseClient: () => ({}),
 }));
+
+const notifyMock = vi.hoisted(() => vi.fn(async () => undefined));
+vi.mock("../push/service.js", async (importOriginal) => ({ ...(await importOriginal<typeof import("../push/service.js")>()), notify: notifyMock }));
 
 const { app } = await import("../../app.js");
 
@@ -273,5 +276,129 @@ describe("accueil : action CLUB_POLL", () => {
     expect(one).toBeGreaterThan(0);
     for (let i = 0; i < 5; i += 1) seedPoll();
     expect(await count()).toBe(one);
+  });
+});
+
+// ─── Détail ──────────────────────────────────────────────────────────────────
+
+const detailOf = (pollId: string, tokens: string[], headers: Record<string, string> = {}) => send(`/polls/${pollId}`, { tokens }, headers);
+const UNKNOWN_POLL = "99999999-9999-4999-8999-0000000000aa";
+
+describe("détail d'un sondage", () => {
+  it("personnes suivies et destinataires seulement, avec leur réponse ; ouvert ; résultats nuls pour `staff`", async () => {
+    const { id, optionIds } = seedPoll({ recipients: [K1, K2, OTHER] });
+    seedResponse(id, K1, { option_ids: [optionIds[1]!] }, { updated_at: "2026-10-04T10:00:00.000Z" });
+    const res = await detailOf(id, as(K1, K2), asUser("parent"));
+    expect(res.status).toBe(200);
+    const body = await json<PollPublicDetailDto>(res);
+    expect(body.open).toBe(true);
+    expect(body.results).toBeNull();
+    expect(body.poll).toMatchObject({ id, answerType: "single", closesAt: inDays(10), teamName: null });
+    expect(Object.keys(body.poll).sort()).toEqual(["answerType", "closesAt", "details", "id", "options", "question", "scope", "teamName"]);
+    expect(body.people).toEqual([
+      { licencieId: K1, firstName: "Kid1", currentResponse: { optionIds: [optionIds[1]], textAnswer: null, updatedAt: "2026-10-04T10:00:00.000Z" }, reminded: false },
+      { licencieId: K2, firstName: "Kid2", currentResponse: null, reminded: false },
+    ]);
+  });
+
+  it("une personne suivie non destinataire n'est pas listée", async () => {
+    const { id } = seedPoll({ recipients: [K2] });
+    const body = await json<PollPublicDetailDto>(await detailOf(id, as(K1, K2), asUser("parent")));
+    expect(body.people.map((p) => p.licencieId)).toEqual([K2]);
+  });
+
+  it("sondage clos : détail avec open = false", async () => {
+    const { id } = seedPoll({ status: "closed" });
+    expect((await json<PollPublicDetailDto>(await detailOf(id, as(K1), asUser("parent")))).open).toBe(false);
+    const expired = seedPoll({ closesInDays: -1 });
+    expect((await json<PollPublicDetailDto>(await detailOf(expired.id, as(K1), asUser("parent")))).open).toBe(false);
+  });
+
+  it("lien personnel dans le corps : accès", async () => {
+    const { id } = seedPoll({ recipients: [LINKY] });
+    const res = await detailOf(id, [LINKY_TOKEN]);
+    expect(res.status).toBe(200);
+    expect((await json<PollPublicDetailDto>(res)).people.map((p) => p.licencieId)).toEqual([LINKY]);
+  });
+
+  it("404 POLL_NOT_FOUND identique : inconnu, non destinataire, non suivi, autre club, brouillon, lien `request`, id invalide", async () => {
+    const recipientsOther = seedPoll({ recipients: [OTHER] });
+    const soloOnly = seedPoll({ recipients: [K1] });
+    const otherClub = seedPoll({ clubId: CLUB_B.id, recipients: [ZOE] });
+    const draft = seedPoll({ status: "draft", recipients: [] });
+    const cleoPoll = seedPoll({ recipients: [CLEO] });
+    const cases: [string, Response][] = [
+      ["inconnu", await detailOf(UNKNOWN_POLL, as(K1), asUser("parent"))],
+      ["id invalide", await detailOf("pas-un-uuid", as(K1), asUser("parent"))],
+      ["destinataire = un autre", await detailOf(recipientsOther.id, as(K1, K2), asUser("parent"))],
+      ["personne suivie non destinataire (compte solo)", await detailOf(soloOnly.id, as(SOLO), asUser("solo"))],
+      ["licencié non suivi demandé par un compte", await detailOf(soloOnly.id, as(K1), asUser("solo"))],
+      ["autre club", await detailOf(otherClub.id, as(K1), asUser("parent"))],
+      ["brouillon", await detailOf(draft.id, as(K1), asUser("parent"))],
+      ["lien request", await detailOf(cleoPoll.id, as(CLEO), asUser("cleo"))],
+    ];
+    const bodies: string[] = [];
+    for (const [label, res] of cases) {
+      expect(res.status, label).toBe(404);
+      bodies.push(await res.text());
+      expect(JSON.parse(bodies.at(-1)!).error.code, label).toBe("POLL_NOT_FOUND");
+    }
+    expect(new Set(bodies).size).toBe(1);
+  });
+
+  it("résultats `respondents` : nuls sans réponse d'une personne suivie, comptes par choix après", async () => {
+    const { id, optionIds } = seedPoll({ visibility: "respondents", recipients: [K1, K2, OTHER] });
+    seedResponse(id, OTHER, { option_ids: [optionIds[0]!] });
+    expect((await json<PollPublicDetailDto>(await detailOf(id, as(K1, K2), asUser("parent")))).results).toBeNull();
+    seedResponse(id, K1, { option_ids: [optionIds[0]!] });
+    const { results } = await json<PollPublicDetailDto>(await detailOf(id, as(K1, K2), asUser("parent")));
+    expect(results).toEqual({
+      answered: 2,
+      options: [
+        { id: optionIds[0], label: "Vendredi", count: 2 },
+        { id: optionIds[1], label: "Samedi", count: 0 },
+        { id: optionIds[2], label: "Dimanche", count: 0 },
+      ],
+    });
+  });
+
+  it("résultats d'un choix multiple : un vote peut compter dans plusieurs choix", async () => {
+    const { id, optionIds } = seedPoll({ answerType: "multiple", visibility: "respondents", recipients: [K1, OTHER] });
+    seedResponse(id, OTHER, { option_ids: [optionIds[0]!, optionIds[2]!] });
+    seedResponse(id, K1, { option_ids: [optionIds[0]!] });
+    const { results } = await json<PollPublicDetailDto>(await detailOf(id, as(K1), asUser("parent")));
+    expect(results?.options?.map((o) => o.count)).toEqual([2, 0, 1]);
+    expect(results?.answered).toBe(2);
+  });
+
+  it("résultats `staff` : nuls même après une réponse", async () => {
+    const { id, optionIds } = seedPoll({ visibility: "staff" });
+    seedResponse(id, K1, { option_ids: [optionIds[0]!] });
+    expect((await json<PollPublicDetailDto>(await detailOf(id, as(K1), asUser("parent")))).results).toBeNull();
+  });
+
+  it("texte libre : { answered } seulement, jamais les textes des autres", async () => {
+    const { id } = seedPoll({ answerType: "text", visibility: "respondents", recipients: [K1, OTHER] });
+    seedResponse(id, OTHER, { text_answer: SENTINEL_TEXT });
+    seedResponse(id, K1, { text_answer: "Mon avis" });
+    const res = await detailOf(id, as(K1), asUser("parent"));
+    const text = await res.text();
+    expect(JSON.parse(text).results).toEqual({ answered: 2 });
+    for (const s of SENTINELS) expect(text).not.toContain(s);
+    expect(JSON.parse(text).people[0].currentResponse.textAnswer).toBe("Mon avis");
+  });
+
+  it("aucune fuite : ni nom, ni e-mail, ni texte d'un autre destinataire", async () => {
+    const { id, optionIds } = seedPoll({ visibility: "respondents", recipients: [K1, OTHER] });
+    seedResponse(id, OTHER, { option_ids: [optionIds[0]!] });
+    seedResponse(id, K1, { option_ids: [optionIds[1]!] });
+    const text = await (await detailOf(id, as(K1), asUser("parent"))).text();
+    for (const s of SENTINELS) expect(text).not.toContain(s);
+    expect(JSON.parse(text).people).toHaveLength(1);
+  });
+
+  it("corps invalide : 400", async () => {
+    const { id } = seedPoll();
+    expect((await send(`/polls/${id}`, { tokens: [] }, asUser("parent"))).status).toBe(400);
   });
 });
