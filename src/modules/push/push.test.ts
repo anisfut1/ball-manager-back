@@ -245,6 +245,22 @@ describe("déclencheurs", () => {
     expect(apns.sent[0]!.message.path).toBe("/public/club-a/matchs/m1");
   });
 
+  it("match reporté → « Match reporté »", async () => {
+    await device(["token-lina-0000"], DEVICE_1);
+    const base = { clubId: CLUB_A.id, matchId: "m1", teamId: U15, matchDatetime: "2026-10-18T14:00:00Z", status: "postponed", syncRunId: "run-1" };
+    await notifyMatchChange(db(), { ...base, diffs: [{ field: "status", newValue: "postponed" }] });
+    expect(apns.sent.map((s) => s.message.title)).toEqual(["Match reporté"]);
+  });
+
+  it("même changement notifié deux fois (même synchro) → une seule entrée en file", async () => {
+    await device(["token-lina-0000"], DEVICE_1);
+    const input = { clubId: CLUB_A.id, matchId: "m1", teamId: U15, matchDatetime: "2026-10-18T14:00:00Z", status: "scheduled", syncRunId: "run-1", diffs: [{ field: "match_datetime", newValue: "2026-10-18T14:00:00Z" }] };
+    await notifyMatchChange(db(), input);
+    await notifyMatchChange(db(), input);
+    expect(state.notificationOutbox.filter((r) => r.kind === "MATCH_CHANGED")).toHaveLength(1);
+    expect(apns.sent).toHaveLength(1);
+  });
+
   it("synchro FFBB : premier score publié → « Résultat du match », une seule fois, vu depuis notre équipe", async () => {
     await device(["token-lina-0000"], DEVICE_1);
     const now = new Date("2026-10-18T18:00:00Z");
