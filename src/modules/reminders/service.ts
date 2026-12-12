@@ -1,0 +1,141 @@
+import type { DbClient } from "../../db/client.js";
+import { conflict } from "../../api-error.js";
+import type { ReminderHistoryEntryDto, ReminderStatusDto } from "../../contracts/reminders.js";
+
+/**
+ * Relances : UNE implémentation des règles, appelée par les sondages, les
+ * disponibilités de match, les convocations et les entraînements.
+ *
+ * - 12 h minimum entre deux relances d'un même sujet (manuelles ou automatiques) ;
+ * - 3 au plus par sujet, automatiques comprises ;
+ * - le message du responsable est stocké et renvoyé dans l'historique SEULEMENT :
+ *   le texte d'une notification reste générique (écran verrouillé).
+ *
+ * Course acceptée en V1 : on lit l'historique puis on insère, sans transaction.
+ * Deux clics simultanés peuvent donc passer tous les deux (une relance de trop,
+ * jamais une perte). Le coût d'un verrou ne se justifie pas pour un clic de coach.
+ */
+
+export const REMINDER_MAX = 3;
+export const REMINDER_MIN_GAP_MS = 12 * 3_600_000;
+export const REMINDER_MESSAGE_MAX = 300;
+
+export type ReminderSubjectType = "club_poll" | "match_availability" | "match_convocation" | "training";
+
+export interface ReminderSubject {
+  clubId: string;
+  subjectType: ReminderSubjectType;
+  subjectId: string;
+  /** Ignore les relances antérieures (convocation : `sent_at` de l'envoi courant). */
+  since?: string | null;
+}
+
+interface ReminderRow {
+  id: string;
+  created_at: string;
+  automatic: boolean;
+  sent_by_user_id: string | null;
+  sent_by_licencie_id: string | null;
+  licencie_ids: string[] | null;
+  message: string | null;
+}
+
+export const EMPTY_REMINDER_STATUS: ReminderStatusDto = { used: 0, max: REMINDER_MAX, nextAllowedAt: null, history: [] };
+
+/** Vide → `null`, sinon le texte sans espaces autour. */
+export function normalizeReminderMessage(message: string | null | undefined): string | null {
+  const trimmed = message?.trim() ?? "";
+  return trimmed === "" ? null : trimmed;
+}
+
+/** Lignes du sujet, la plus récente d'abord (relances d'avant `since` ignorées, `since` compris). */
+async function loadRows(db: DbClient, subject: ReminderSubject): Promise<ReminderRow[]> {
+  let query = db
+    .from("response_reminders")
+    .select("id, created_at, automatic, sent_by_user_id, sent_by_licencie_id, licencie_ids, message")
+    .eq("club_id", subject.clubId)
+    .eq("subject_type", subject.subjectType)
+    .eq("subject_id", subject.subjectId);
+  if (subject.since) query = query.gte("created_at", subject.since);
+  const { data, error } = await query.order("created_at", { ascending: false });
+  if (error) throw new Error(`Relances illisibles : ${error.message}`);
+  return (data ?? []) as ReminderRow[];
+}
+
+/** Prénoms des personnes qui ont relancé (colonne `first_name` seule : jamais de coordonnées). */
+async function firstNames(db: DbClient, clubId: string, ids: string[]): Promise<Map<string, string>> {
+  if (ids.length === 0) return new Map();
+  const { data } = await db.from("licencies").select("id, first_name").eq("club_id", clubId).in("id", ids);
+  return new Map(((data ?? []) as { id: string; first_name: string }[]).map((l) => [l.id, l.first_name]));
+}
+
+function nextAllowed(rows: readonly ReminderRow[], now: Date): string | null {
+  if (rows.length === 0 || rows.length >= REMINDER_MAX) return null;
+  const at = Date.parse(rows[0]!.created_at) + REMINDER_MIN_GAP_MS;
+  return at > now.getTime() ? new Date(at).toISOString() : null;
+}
+
+export async function reminderStatus(db: DbClient, subject: ReminderSubject, now: Date = new Date()): Promise<ReminderStatusDto> {
+  const rows = await loadRows(db, subject);
+  const names = await firstNames(db, subject.clubId, [...new Set(rows.map((r) => r.sent_by_licencie_id).filter((id): id is string => Boolean(id)))]);
+  const history: ReminderHistoryEntryDto[] = rows.map((r) => ({
+    id: r.id,
+    at: r.created_at,
+    automatic: r.automatic,
+    by: r.automatic ? null : r.sent_by_user_id || r.sent_by_licencie_id ? { kind: r.sent_by_user_id ? "user" : "licencie", firstName: (r.sent_by_licencie_id && names.get(r.sent_by_licencie_id)) || null } : null,
+    count: (r.licencie_ids ?? []).length,
+    message: r.message,
+  }));
+  return { used: rows.length, max: REMINDER_MAX, nextAllowedAt: nextAllowed(rows, now), history };
+}
+
+/** Raison pour laquelle une relance ne peut pas partir maintenant (`null` = possible). Sert aux rappels automatiques, qui sautent au lieu d'échouer. */
+export function reminderBlock(status: ReminderStatusDto, now: Date = new Date()): "limit" | "too_soon" | null {
+  if (status.used >= status.max) return "limit";
+  if (status.nextAllowedAt && Date.parse(status.nextAllowedAt) > now.getTime()) return "too_soon";
+  return null;
+}
+
+export interface RecordReminderInput extends ReminderSubject {
+  teamId?: string | null;
+  automatic?: boolean;
+  sentByUserId?: string | null;
+  sentByLicencieId?: string | null;
+  licencieIds: readonly string[];
+  message?: string | null;
+  now?: Date;
+}
+
+/** Vérifie les règles puis insère la ligne. 409 `REMIND_LIMIT_REACHED` ou `REMIND_TOO_SOON` (avec `nextAllowedAt`). */
+export async function recordReminder(db: DbClient, input: RecordReminderInput): Promise<{ id: string; createdAt: string; message: string | null }> {
+  const now = input.now ?? new Date();
+  const status = await reminderStatus(db, input, now);
+  const block = reminderBlock(status, now);
+  if (block === "limit") throw conflict(`Ce sujet a déjà été relancé ${status.max} fois.`, "REMIND_LIMIT_REACHED");
+  if (block === "too_soon") throw conflict("Une relance a déjà été envoyée il y a moins de 12 heures.", "REMIND_TOO_SOON", { nextAllowedAt: status.nextAllowedAt });
+
+  const automatic = input.automatic === true;
+  const message = automatic ? null : normalizeReminderMessage(input.message);
+  const createdAt = now.toISOString();
+  const { data, error } = await db
+    .from("response_reminders")
+    .insert({
+      club_id: input.clubId,
+      subject_type: input.subjectType,
+      subject_id: input.subjectId,
+      team_id: input.teamId ?? null,
+      automatic,
+      sent_by_user_id: automatic ? null : (input.sentByUserId ?? null),
+      sent_by_licencie_id: automatic ? null : (input.sentByLicencieId ?? null),
+      licencie_ids: [...new Set(input.licencieIds)],
+      message,
+      created_at: createdAt,
+    })
+    .select("id")
+    .single();
+  if (error || !data) throw new Error(`Relance non enregistrée : ${error?.message ?? "aucune ligne"}`);
+  return { id: (data as { id: string }).id, createdAt, message };
+}
+
+/** Clé d'idempotence de la notification d'une relance manuelle. */
+export const reminderDedupeKey = (reminderId: string): string => `reminder:${reminderId}`;
