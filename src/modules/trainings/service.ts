@@ -5,15 +5,21 @@ import type {
   TrainingAttendanceValue,
   TrainingCountsDto,
   TrainingOccurrenceDto,
+  TrainingRemindResultDto,
   TrainingResponseValue,
   TrainingSeriesDto,
 } from "../../contracts/trainings.js";
 import { formatTeamNameWithGender } from "../../util/team-name.js";
-import { localDateKey } from "../../util/timezone.js";
+import { localDateKey, localTimeKey } from "../../util/timezone.js";
 import { blankToNull } from "../club-venues/address.js";
 import { generateOccurrences, localToUtc } from "./recurrence.js";
 import { attachPhotos, type PhotoSigner } from "../licencies/photos.js";
 import { notifyTrainingChange } from "../push/hooks.js";
+import { notify } from "../push/service.js";
+import { whenLabel } from "../push/reminders.js";
+import { paths } from "../../links/links.js";
+import { awaitingTrainingResponse, coachesTeam, trainingRosters } from "../reminders/training.js";
+import { recordReminder, reminderDedupeKey, reminderStatus } from "../reminders/service.js";
 
 /**
  * Vie d'équipe — entraînements (Lot 1, voir docs/TEAM_LIFE.md). Logique
@@ -38,10 +44,7 @@ export interface TrainingCtx {
   actor: TrainingActor;
 }
 
-/** Licencié coach (lien personnel) de cette équipe : jamais interrogé pour ses propres entraînements. */
-export function coachesTeam(l: { public_coach?: boolean | null; coached_team_ids?: string[] | null }, teamId: string): boolean {
-  return l.public_coach === true && (l.coached_team_ids ?? []).includes(teamId);
-}
+export { coachesTeam };
 
 export function canManageTeam(actor: TrainingActor, teamId: string): boolean {
   return actor.isAdmin || actor.coachTeamIds === "ALL" || actor.coachTeamIds.has(teamId);
@@ -121,22 +124,8 @@ function location(venueMap: Map<string, { name: string; address: string | null }
   return { clubVenueId, label: label ?? venue?.name ?? null, address: label ? null : (venue?.address ?? null) };
 }
 
-/**
- * Effectif d'une équipe à l'entraînement : licenciés actifs rattachés
- * (`team_id`), SAUF ceux qui coachent cette équipe (retour du club,
- * 2026-10-10 : « faut pas demander au coach s'il est dispo à l'entraînement »).
- */
-async function rosters(ctx: TrainingCtx, teamIds: string[]): Promise<Map<string, { id: string; first_name: string; last_name: string }[]>> {
-  const out = new Map<string, { id: string; first_name: string; last_name: string }[]>();
-  if (teamIds.length === 0) return out;
-  const { data } = await ctx.db.from("licencies").select("id, first_name, last_name, team_id, public_coach, coached_team_ids").eq("club_id", ctx.clubId).eq("active", true).in("team_id", teamIds);
-  for (const l of data ?? []) {
-    if (!l.team_id) continue;
-    if (coachesTeam(l, l.team_id)) continue;
-    out.set(l.team_id, [...(out.get(l.team_id) ?? []), { id: l.id, first_name: l.first_name, last_name: l.last_name }]);
-  }
-  return out;
-}
+/** Effectif d'une équipe à l'entraînement (coachs de l'équipe exclus) : règle partagée, voir `reminders/training.ts`. */
+const rosters = (ctx: TrainingCtx, teamIds: string[]) => trainingRosters(ctx.db, ctx.clubId, teamIds);
 
 async function responsesFor(ctx: TrainingCtx, occurrenceIds: string[]): Promise<{ occurrence_id: string; licencie_id: string; response: TrainingResponseValue; responded_at: string }[]> {
   if (occurrenceIds.length === 0) return [];
@@ -471,6 +460,42 @@ export async function respond(ctx: TrainingCtx, occurrenceId: string, licencieId
     .single();
   if (error || !data) throw new Error(`Réponse non enregistrée : ${error?.message}`);
   return { occurrenceId: data.occurrence_id, licencieId: data.licencie_id, response: data.response as TrainingResponseValue, respondedAt: data.responded_at };
+}
+
+/** « aujourd'hui à 18:30 », « demain à 18:30 », sinon « le jeudi 17 décembre à 18:30 » (une relance manuelle peut viser une séance plus lointaine que le rappel automatique). */
+function trainingWhen(startsAt: string, now: Date, timezone: string): string {
+  const key = localDateKey(new Date(startsAt), timezone);
+  const todayKey = localDateKey(now, timezone);
+  if (key === todayKey || key === addDays(todayKey, 1)) return whenLabel(startsAt, now, timezone);
+  const day = new Intl.DateTimeFormat("fr-FR", { weekday: "long", day: "numeric", month: "long", timeZone: timezone }).format(new Date(startsAt));
+  return `le ${day} à ${localTimeKey(new Date(startsAt), timezone).slice(0, 5)}`;
+}
+
+/**
+ * Relance manuelle des joueurs de l'équipe sans réponse à une séance à venir
+ * (même population que le rappel automatique : `awaitingTrainingResponse`).
+ * Séance annulée ou passée : 409 `TRAINING_CLOSED`. Le texte de la
+ * notification est celui du rappel automatique (jamais le message libre).
+ */
+export async function remindTraining(ctx: TrainingCtx, occurrenceId: string, message?: string | null): Promise<TrainingRemindResultDto> {
+  const occurrence = await loadOccurrence(ctx, occurrenceId);
+  requireManage(ctx, occurrence.team_id);
+  const now = new Date();
+  if (occurrence.status === "cancelled" || occurrence.ends_at <= now.toISOString()) throw conflict("Cet entraînement est annulé ou terminé.", "TRAINING_CLOSED");
+  const waiting = (await awaitingTrainingResponse(ctx.db, ctx.clubId, [occurrence])).get(occurrence.id) ?? [];
+  if (waiting.length === 0) throw conflict("Tout le monde a déjà répondu.", "NOTHING_TO_REMIND");
+
+  const reminder = await recordReminder(ctx.db, { clubId: ctx.clubId, subjectType: "training", subjectId: occurrence.id, teamId: occurrence.team_id, licencieIds: waiting, sentByUserId: ctx.actor.userId, sentByLicencieId: ctx.actor.licencieId, message, now });
+  await notify(ctx.db, {
+    clubId: ctx.clubId,
+    kind: "TRAINING_RESPONSE_REMINDER",
+    dedupeKey: reminderDedupeKey(reminder.id),
+    licencieIds: waiting,
+    title: "Présent ou absent ?",
+    body: `Entraînement ${trainingWhen(occurrence.starts_at, now, ctx.timezone)} : indique au coach si tu seras là.`,
+    path: (slug) => paths.training(slug, { id: occurrence.id, teamId: occurrence.team_id }, "family"),
+  });
+  return { reminded: waiting.length, reminders: await reminderStatus(ctx.db, { clubId: ctx.clubId, subjectType: "training", subjectId: occurrence.id }, now) };
 }
 
 /** Réponses existantes de licenciés donnés (Home). */

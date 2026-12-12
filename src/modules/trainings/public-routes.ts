@@ -33,6 +33,7 @@ import {
   listSeries,
   occurrenceDetail,
   planning,
+  remindTraining,
   respond,
   responsesOf,
   setOccurrenceStatus,
@@ -92,6 +93,10 @@ publicTrainingsRouter.patch("/trainings/:occurrenceId", async (c) => c.json(awai
 publicTrainingsRouter.post("/trainings/:occurrenceId/cancel", async (c) => {
   const body = await parse(CancelTrainingOccurrenceDtoSchema, c);
   return c.json(await setOccurrenceStatus(await tokenCtx(c), param(c, "occurrenceId"), "cancelled", body.reason ?? null));
+});
+publicTrainingsRouter.post("/trainings/:occurrenceId/remind", async (c) => {
+  const ctx = await tokenCtx(c);
+  return c.json(await remindTraining(ctx, param(c, "occurrenceId"), (await parse(RemindBodyDtoSchema, c)).message));
 });
 publicTrainingsRouter.post("/trainings/:occurrenceId/restore", async (c) => c.json(await setOccurrenceStatus(await tokenCtx(c), param(c, "occurrenceId"), "scheduled", null)));
 

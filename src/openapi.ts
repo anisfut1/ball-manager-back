@@ -136,6 +136,7 @@ import {
   PutTrainingResponseDtoSchema,
   TrainingOccurrenceDetailDtoSchema,
   TrainingOccurrenceDtoSchema,
+  TrainingRemindResultDtoSchema,
   TrainingOccurrenceListDtoSchema,
   PutTrainingAttendanceDtoSchema,
   TeamOverviewDtoSchema,
@@ -1374,6 +1375,17 @@ for (const space of ["club", "public"] as const) {
   registry.registerPath({ method: "get", path: `${base}/trainings/{occurrenceId}`, security, request: { params: P(occurrenceParams, pubOccurrenceParams), ...auth }, responses: { 200: jsonResponse("Séance + réponses nominatives (coach / admin)", TrainingOccurrenceDetailDtoSchema), ...errorResponses } });
   registry.registerPath({ method: "patch", path: `${base}/trainings/{occurrenceId}`, security, request: { params: P(occurrenceParams, pubOccurrenceParams), ...auth, body: jsonBody(UpdateTrainingOccurrenceDtoSchema) }, responses: { 200: jsonResponse("Séance modifiée (cette séance uniquement)", TrainingOccurrenceDtoSchema), ...errorResponses, ...validationResponses } });
   registry.registerPath({ method: "post", path: `${base}/trainings/{occurrenceId}/cancel`, security, request: { params: P(occurrenceParams, pubOccurrenceParams), ...auth, body: jsonBody(CancelTrainingOccurrenceDtoSchema) }, responses: { 200: jsonResponse("Séance annulée (reste visible)", TrainingOccurrenceDtoSchema), ...errorResponses } });
+  registry.registerPath({
+    method: "post",
+    path: `${base}/trainings/{occurrenceId}/remind`,
+    security,
+    request: { params: P(occurrenceParams, pubOccurrenceParams), ...auth, body: jsonBody(RemindBodyDtoSchema) },
+    responses: {
+      200: jsonResponse("Joueurs sans réponse relancés ; historique à jour", TrainingRemindResultDtoSchema),
+      ...errorResponses,
+      409: jsonResponse("TRAINING_CLOSED (annulée ou passée), NOTHING_TO_REMIND, REMIND_TOO_SOON (`error.details.nextAllowedAt`) ou REMIND_LIMIT_REACHED", ErrorEnvelopeSchema),
+    },
+  });
   registry.registerPath({ method: "post", path: `${base}/trainings/{occurrenceId}/restore`, security, request: { params: P(occurrenceParams, pubOccurrenceParams), ...auth }, responses: { 200: jsonResponse("Séance rétablie", TrainingOccurrenceDtoSchema), ...errorResponses } });
   registry.registerPath({ method: "put", path: `${base}/trainings/{occurrenceId}/attendance/{licencieId}`, security, request: { params: (space === "club" ? occurrenceParams : pubOccurrenceParams).extend({ licencieId: z.string().uuid() }), ...auth, body: jsonBody(PutTrainingAttendanceDtoSchema) }, responses: { 200: jsonResponse("Présence réelle relevée (présent / retard / absent)", z.object({ occurrenceId: z.string(), licencieId: z.string(), status: z.string() })), ...errorResponses, ...validationResponses } });
 }

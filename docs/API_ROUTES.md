@@ -1,7 +1,7 @@
 # Inventaire des routes de l'API
 
 > Fichier **généré** par `npm run docs:routes` (ops/docs/generate-routes-doc.ts) — ne pas modifier à la main.
-> 243 routes montées dans le code, 235 décrites dans le contrat OpenAPI (`/openapi.json`, `/docs`).
+> 245 routes montées dans le code, 237 décrites dans le contrat OpenAPI (`/openapi.json`, `/docs`).
 
 Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits vérifiés par club ; **Public** = sans compte ; **Public (lien perso si action)** = lecture libre, écriture avec le jeton du lien personnel ; **Secret cron** = `CRON_SECRET`.
 
@@ -200,6 +200,7 @@ Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits v
 | PATCH | `/v1/clubs/:clubId/team-life/trainings/:occurrenceId` | Compte connecté | Séance modifiée (cette séance uniquement) |
 | PUT | `/v1/clubs/:clubId/team-life/trainings/:occurrenceId/attendance/:licencieId` | Compte connecté | Présence réelle relevée (présent / retard / absent) |
 | POST | `/v1/clubs/:clubId/team-life/trainings/:occurrenceId/cancel` | Compte connecté | Séance annulée (reste visible) |
+| POST | `/v1/clubs/:clubId/team-life/trainings/:occurrenceId/remind` | Compte connecté | Joueurs sans réponse relancés ; historique à jour |
 | POST | `/v1/clubs/:clubId/team-life/trainings/:occurrenceId/restore` | Compte connecté | Séance rétablie |
 
 ## Club — teams
@@ -455,6 +456,7 @@ Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits v
 | PATCH | `/v1/public/clubs/:clubSlug/team-life/trainings/:occurrenceId` | Public (lien perso si action) | Séance modifiée (cette séance uniquement) |
 | PUT | `/v1/public/clubs/:clubSlug/team-life/trainings/:occurrenceId/attendance/:licencieId` | Public (lien perso si action) | Présence réelle relevée (présent / retard / absent) |
 | POST | `/v1/public/clubs/:clubSlug/team-life/trainings/:occurrenceId/cancel` | Public (lien perso si action) | Séance annulée (reste visible) |
+| POST | `/v1/public/clubs/:clubSlug/team-life/trainings/:occurrenceId/remind` | Public (lien perso si action) | Joueurs sans réponse relancés ; historique à jour |
 | PUT | `/v1/public/clubs/:clubSlug/team-life/trainings/:occurrenceId/response` | Public (lien perso si action) | Réponse enregistrée pour le licencié du lien |
 | POST | `/v1/public/clubs/:clubSlug/team-life/trainings/:occurrenceId/restore` | Public (lien perso si action) | Séance rétablie |
 
