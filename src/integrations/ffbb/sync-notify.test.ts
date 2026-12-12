@@ -122,6 +122,14 @@ describe("syncFfbb → notifyMatchChange", () => {
     expect(input.diffs).toEqual([expect.objectContaining({ field: "match_datetime", newValue: "2099-01-17T12:00:00.000Z" })]);
   });
 
+  it("transmet l'ancienne valeur, l'adversaire et la salle pour le texte de la notification", async () => {
+    await syncFfbb(fakeSupabase({ existingMatch: existing() }), provider({ ...baseMatch, venue: { ffbbId: null, name: "GYMNASE A", address: null, raw: null } }), CLUB);
+    const [, input] = notifyMatchChange.mock.calls[0] as [unknown, { opponentName: string | null; venueLabel: string | null; diffs: { field: string; oldValue: string | null }[] }];
+    expect(input.opponentName).toBe("ADVERSAIRE");
+    expect(input.venueLabel).toContain("GYMNASE A");
+    expect(input.diffs.find((d) => d.field === "match_datetime")?.oldValue).toBe("2099-01-17T09:00:00.000Z");
+  });
+
   it("aucun changement : pas de notification", async () => {
     await syncFfbb(fakeSupabase({ existingMatch: existing({ match_datetime: "2099-01-17T12:00:00.000Z" }) }), provider(baseMatch), CLUB);
     expect(notifyMatchChange).not.toHaveBeenCalled();

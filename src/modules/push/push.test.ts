@@ -261,6 +261,79 @@ describe("déclencheurs", () => {
     expect(apns.sent).toHaveLength(1);
   });
 
+  describe("message détaillé", () => {
+    // 28 mars 2027 : passage à l'heure d'été (UTC+2) — 11:00 UTC = 13:00 à Paris.
+    const SUNDAY = "2027-03-28T11:00:00Z";
+    const seedMatch = (overrides: Record<string, unknown> = {}) => {
+      state.matches.push({ id: "m1", club_id: CLUB_A.id, numero: null, journee: null, match_datetime: SUNDAY, is_home: true, opponent_name: "BASKET XYZ", venue_raw_label: "Gymnase A", score_home: null, score_away: null, status: "scheduled", emarque_status: "not_applicable", team_id: U15, ...overrides });
+    };
+    const base = { clubId: CLUB_A.id, matchId: "m1", teamId: U15, matchDatetime: SUNDAY, status: "scheduled", syncRunId: "run-1" };
+
+    it("forfait → « Match forfait », corps avec la date du match", async () => {
+      await device(["token-lina-0000"], DEVICE_1);
+      seedMatch({ status: "forfeit" });
+      await notifyMatchChange(db(), { ...base, status: "forfeit", diffs: [{ field: "status", newValue: "forfeit" }] });
+      expect(apns.sent.map((s) => [s.message.title, s.message.body])).toEqual([["Match forfait", "U15 (F) vs BASKET XYZ du dim. 28 mars à 13:00"]]);
+    });
+
+    it("date déplacée → équipe, adversaire, nouvelle date au fuseau du club, salle", async () => {
+      await device(["token-lina-0000"], DEVICE_1);
+      seedMatch();
+      await notifyMatchChange(db(), { ...base, diffs: [{ field: "match_datetime", oldValue: "2027-03-28T09:00:00Z", newValue: SUNDAY }] });
+      expect(apns.sent[0]!.message).toMatchObject({ title: "Match modifié", body: "U15 (F) vs BASKET XYZ : dim. 28 mars à 13:00, Gymnase A" });
+    });
+
+    it("salle seule → nouvelle salle, date inchangée", async () => {
+      await device(["token-lina-0000"], DEVICE_1);
+      seedMatch({ venue_raw_label: "Gymnase B" });
+      await notifyMatchChange(db(), { ...base, diffs: [{ field: "venue_raw_label", oldValue: "Gymnase A", newValue: "Gymnase B" }] });
+      expect(apns.sent[0]!.message.body).toBe("U15 (F) vs BASKET XYZ : dim. 28 mars à 13:00, Gymnase B");
+    });
+
+    it("annulé / reporté → date initiale du match", async () => {
+      await device(["token-lina-0000"], DEVICE_1);
+      seedMatch({ status: "cancelled" });
+      await notifyMatchChange(db(), { ...base, status: "cancelled", diffs: [{ field: "status", oldValue: "scheduled", newValue: "cancelled" }] });
+      expect(apns.sent[0]!.message).toMatchObject({ title: "Match annulé", body: "U15 (F) vs BASKET XYZ du dim. 28 mars à 13:00" });
+      await notifyMatchChange(db(), { ...base, syncRunId: "run-2", status: "postponed", diffs: [{ field: "status", oldValue: "scheduled", newValue: "postponed" }, { field: "match_datetime", oldValue: SUNDAY, newValue: "2027-04-04T10:00:00Z" }], matchDatetime: "2027-04-04T10:00:00Z" });
+      expect(apns.sent[1]!.message).toMatchObject({ title: "Match reporté", body: "U15 (F) vs BASKET XYZ du dim. 28 mars à 13:00" });
+    });
+
+    it("adversaire ou salle inconnus : omis, sans « null » ni « undefined »", async () => {
+      await device(["token-lina-0000"], DEVICE_1);
+      seedMatch({ opponent_name: null, venue_raw_label: null });
+      await notifyMatchChange(db(), { ...base, diffs: [{ field: "match_datetime", newValue: SUNDAY }] });
+      await notifyMatchChange(db(), { ...base, syncRunId: "run-2", status: "cancelled", diffs: [{ field: "status", newValue: "cancelled" }] });
+      expect(apns.sent.map((s) => s.message.body)).toEqual(["U15 (F) : dim. 28 mars à 13:00", "U15 (F) du dim. 28 mars à 13:00"]);
+      for (const { message } of apns.sent) expect(`${message.title} ${message.body}`).not.toMatch(/null|undefined/);
+    });
+
+    it("heure d'hiver : 13:00 à Paris le 17 janvier = 12:00 UTC", async () => {
+      await device(["token-lina-0000"], DEVICE_1);
+      seedMatch({ match_datetime: "2027-01-17T12:00:00Z" });
+      await notifyMatchChange(db(), { ...base, matchDatetime: "2027-01-17T12:00:00Z", diffs: [{ field: "match_datetime", newValue: "2027-01-17T12:00:00Z" }] });
+      expect(apns.sent[0]!.message.body).toContain("dim. 17 janv. à 13:00");
+    });
+
+    it("aucune donnée de personne dans le titre ni le corps", async () => {
+      await device(["token-lina-0000"], DEVICE_1);
+      state.licencies.find((l) => l.id === LINA)!.email = "lina.martin@example.test";
+      state.licencies.find((l) => l.id === LINA)!.phone = "0612345678";
+      seedMatch();
+      await notifyMatchChange(db(), { ...base, diffs: [{ field: "match_datetime", newValue: SUNDAY }] });
+      const text = apns.sent.map((s) => `${s.message.title} ${s.message.body}`).join(" ");
+      for (const forbidden of ["Lina", "Hugo", "Emma", "MARTIN", "example.test", "0612345678"]) expect(text).not.toContain(forbidden);
+    });
+
+    it("score seul ou match passé déplacé : toujours rien", async () => {
+      await device(["token-lina-0000"], DEVICE_1);
+      seedMatch();
+      await notifyMatchChange(db(), { ...base, diffs: [{ field: "score_home", newValue: "60" }] });
+      await notifyMatchChange(db(), { ...base, matchDatetime: "2026-10-01T14:00:00Z", diffs: [{ field: "match_datetime", newValue: "2026-10-01T14:00:00Z" }] });
+      expect(apns.sent).toHaveLength(0);
+    });
+  });
+
   it("synchro FFBB : premier score publié → « Résultat du match », une seule fois, vu depuis notre équipe", async () => {
     await device(["token-lina-0000"], DEVICE_1);
     const now = new Date("2026-10-18T18:00:00Z");

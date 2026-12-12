@@ -1,5 +1,6 @@
 import type { DbClient } from "../../db/client.js";
 import { paths } from "../../links/links.js";
+import { cancelledBody, formatMatchWhen, matchHeadline, movedBody } from "./match-change-message.js";
 import { notify } from "./service.js";
 
 /**
@@ -8,36 +9,78 @@ import { notify } from "./service.js";
  * et sans nom (écran verrouillé) ; le détail est dans l'app.
  */
 
-/** Joueurs actifs de l'équipe (les coachs reçoivent aussi : ils sont licenciés de l'équipe ou rattachés par lien). */
+/** Joueurs actifs de l'équipe (leurs parents sont prévenus via les comptes liés à leur fiche ; les coachs qui ne jouent pas dans l'équipe sont ajoutés à part, voir `teamCoachIds`). */
 async function teamLicencieIds(db: DbClient, clubId: string, teamId: string): Promise<string[]> {
   const { data } = await db.from("licencies").select("id").eq("club_id", clubId).eq("team_id", teamId).eq("active", true);
   return ((data ?? []) as { id: string }[]).map((l) => l.id);
 }
 
+/** Statuts qui annulent le match à sa date prévue : titre propre à chacun. */
+const CALLED_OFF_TITLES: Record<string, string> = { cancelled: "Match annulé", postponed: "Match reporté", forfeit: "Match forfait" };
+
 /**
- * Synchro FFBB : match à venir déplacé (date / heure / salle), annulé ou
- * reporté. Jamais pour un score ni pour un match passé.
+ * Match à venir déplacé (date / heure / salle), annulé, reporté ou forfait,
+ * quelle que soit la source (synchro FFBB, rapprochement FBI). Jamais pour un
+ * score ni pour un match passé. `diffs` porte l'ancienne valeur quand elle
+ * est connue ; `opponentName` / `venueLabel` sont relus du match s'ils ne
+ * sont pas fournis.
  */
 export async function notifyMatchChange(
   db: DbClient,
-  input: { clubId: string; matchId: string; teamId: string | null; matchDatetime: string | null; status: string; diffs: readonly { field: string; newValue: string | null }[]; syncRunId: string },
+  input: {
+    clubId: string;
+    matchId: string;
+    teamId: string | null;
+    matchDatetime: string | null;
+    status: string;
+    diffs: readonly { field: string; oldValue?: string | null; newValue: string | null }[];
+    syncRunId: string;
+    opponentName?: string | null;
+    venueLabel?: string | null;
+  },
   now: Date = new Date(),
 ): Promise<void> {
   if (!input.teamId || input.diffs.length === 0) return;
   const statusDiff = input.diffs.find((d) => d.field === "status");
-  const cancelled = statusDiff && (input.status === "cancelled" || input.status === "postponed");
+  const calledOff = Boolean(statusDiff && input.status in CALLED_OFF_TITLES);
   const moved = input.diffs.some((d) => d.field === "match_datetime" || d.field === "venue_raw_label");
-  if (!cancelled && !moved) return;
-  if (!cancelled && (!input.matchDatetime || new Date(input.matchDatetime).getTime() <= now.getTime())) return;
-  if (!cancelled && input.status !== "scheduled") return;
+  if (!calledOff && !moved) return;
+  if (!calledOff && (!input.matchDatetime || new Date(input.matchDatetime).getTime() <= now.getTime())) return;
+  if (!calledOff && input.status !== "scheduled") return;
   const licencieIds = await teamLicencieIds(db, input.clubId, input.teamId);
+
+  const { data: club } = await db.from("clubs").select("timezone").eq("id", input.clubId).maybeSingle();
+  const timezone = (club as { timezone: string | null } | null)?.timezone ?? null;
+  const { data: team } = await db.from("teams").select("name, sexe").eq("club_id", input.clubId).eq("id", input.teamId).maybeSingle();
+  let opponent = input.opponentName;
+  let venue = input.venueLabel;
+  if (opponent === undefined || venue === undefined) {
+    const { data: match } = await db.from("matches").select("opponent_name, venue_raw_label").eq("club_id", input.clubId).eq("id", input.matchId).maybeSingle();
+    const row = match as { opponent_name: string | null; venue_raw_label: string | null } | null;
+    opponent ??= row?.opponent_name ?? null;
+    venue ??= row?.venue_raw_label ?? null;
+  }
+  const headline = matchHeadline(team as { name: string; sexe: "M" | "F" | null } | null, opponent);
+  const when = (value: string | null | undefined) => (timezone ? formatMatchWhen(value, timezone) : null);
+
+  let title: string;
+  let body: string;
+  if (calledOff) {
+    const initial = input.diffs.find((d) => d.field === "match_datetime")?.oldValue ?? input.matchDatetime;
+    title = CALLED_OFF_TITLES[input.status]!;
+    body = cancelledBody(headline, when(initial));
+  } else {
+    const newVenue = input.diffs.find((d) => d.field === "venue_raw_label")?.newValue ?? venue;
+    title = "Match modifié";
+    body = movedBody(headline, when(input.matchDatetime), newVenue);
+  }
   await notify(db, {
     clubId: input.clubId,
-    kind: cancelled ? "MATCH_CANCELLED" : "MATCH_CHANGED",
+    kind: calledOff ? "MATCH_CANCELLED" : "MATCH_CHANGED",
     dedupeKey: `match:${input.matchId}:${input.syncRunId}`,
     licencieIds,
-    title: cancelled ? (input.status === "postponed" ? "Match reporté" : "Match annulé") : "Match modifié",
-    body: cancelled ? "Un match de ton équipe n'aura pas lieu à la date prévue." : "La date, l'heure ou la salle d'un match de ton équipe a changé.",
+    title,
+    body,
     path: (slug) => paths.match(slug, input.matchId),
   });
 }
