@@ -1323,7 +1323,7 @@ export function buildFakeClubSupabase(state: FakeClubSupabaseState): any {
           return mutableTable(() => state.coachTaskCompletions, (rows) => (state.coachTaskCompletions = rows), { unique: (row, rows) => rows.some((r) => r.task_id === row.task_id && r.licencie_id === row.licencie_id && r.week_start === row.week_start) });
         case "club_polls":
           return mutableTable(() => state.clubPolls, (rows) => (state.clubPolls = rows), {
-            defaults: () => ({ scope: "club", details: null, status: "draft", audience_categories: [], audience_no_category: false, audience_team_ids: [], created_by: null, created_by_licencie_id: null, targeted_count: null, reachable_count: null, sent_at: null, closed_at: null, updated_at: fakeNow() }),
+            defaults: () => ({ scope: "club", details: null, status: "draft", results_visibility: "staff", auto_remind: true, audience_categories: [], audience_no_category: false, audience_team_ids: [], created_by: null, created_by_licencie_id: null, targeted_count: null, reachable_count: null, sent_at: null, closed_at: null, updated_at: fakeNow() }),
           });
         case "club_poll_options":
           return mutableTable(() => state.clubPollOptions, (rows) => (state.clubPollOptions = rows), { unique: (row, rows) => rows.some((r) => r.poll_id === row.poll_id && r.position === row.position) });
@@ -1338,7 +1338,7 @@ export function buildFakeClubSupabase(state: FakeClubSupabaseState): any {
             unique: (row, rows) => rows.some((r) => r.poll_id === row.poll_id && r.licencie_id === row.licencie_id),
           });
         case "response_reminders":
-          return mutableTable(() => state.responseReminders, (rows) => (state.responseReminders = rows), { defaults: () => ({ sent_by: null, recipient_count: 0 }) });
+          return mutableTable(() => state.responseReminders, (rows) => (state.responseReminders = rows), { defaults: () => ({ team_id: null, automatic: false, sent_by_user_id: null, sent_by_licencie_id: null, licencie_ids: [], message: null }) });
         case "account_push_tokens":
           return mutableTable(() => state.accountPushTokens, (rows) => (state.accountPushTokens = rows), { defaults: () => ({ revoked_at: null, revoked_reason: null, platform: "ios" }) });
         case "notification_outbox":

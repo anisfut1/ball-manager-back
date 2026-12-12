@@ -1,8 +1,7 @@
 -- Sondages du club et historique des relances.
 --
 -- Tables : `club_polls`, `club_poll_options`, `club_poll_recipients`,
--- `club_poll_responses`, `response_reminders` (historique commun des relances,
--- utilisé plus tard par les relances de match et de sondage).
+-- `club_poll_responses`, `response_reminders` (historique commun de toutes les relances).
 -- Fonction : `reachable_licencie_ids` (licenciés qui peuvent voir un sondage).
 --
 -- Compatible avec le code en place : aucune table ni route existante n'est
@@ -23,6 +22,10 @@ create table public.club_polls (
   audience_no_category boolean not null default false,
   audience_team_ids uuid[] not null default '{}',
   status text not null default 'draft' check (status in ('draft', 'sent', 'closed')),
+  -- Qui voit les résultats agrégés : l'équipe de gestion seule, ou aussi les répondants (jamais de réponses nominatives).
+  results_visibility text not null default 'staff' check (results_visibility in ('staff', 'respondents')),
+  -- Relance automatique 48 h avant la clôture.
+  auto_remind boolean not null default true,
   created_by uuid references auth.users (id) on delete set null,
   created_by_licencie_id uuid references public.licencies (id) on delete set null,
   -- Renseignés à l'envoi : effectifs figés avec les destinataires.
@@ -85,15 +88,21 @@ create table public.club_poll_responses (
 );
 create index club_poll_responses_club on public.club_poll_responses (club_id);
 
--- 5. Historique commun des relances.
+-- 5. Historique commun de toutes les relances (sondages, disponibilités,
+-- convocations, entraînements). Nombre de destinataires : cardinality(licencie_ids).
 create table public.response_reminders (
   id uuid primary key default gen_random_uuid(),
   club_id uuid not null references public.clubs (id) on delete cascade,
-  subject_type text not null check (subject_type in ('match', 'poll')),
+  subject_type text not null check (subject_type in ('club_poll', 'match_availability', 'match_convocation', 'training')),
   subject_id uuid not null,
-  sent_by uuid references auth.users (id) on delete set null,
-  recipient_count integer not null default 0 check (recipient_count >= 0),
-  created_at timestamptz not null default now()
+  team_id uuid references public.teams (id) on delete set null,
+  automatic boolean not null default false,
+  sent_by_user_id uuid references auth.users (id) on delete set null,
+  sent_by_licencie_id uuid references public.licencies (id) on delete set null,
+  licencie_ids uuid[] not null default '{}',
+  message text check (message is null or char_length(message) <= 300),
+  created_at timestamptz not null default now(),
+  check (automatic or sent_by_user_id is not null or sent_by_licencie_id is not null)
 );
 create index response_reminders_subject on public.response_reminders (club_id, subject_type, subject_id, created_at desc);
 

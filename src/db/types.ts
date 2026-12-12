@@ -914,6 +914,8 @@ export interface Database {
           audience_no_category: boolean;
           audience_team_ids: string[];
           status: "draft" | "sent" | "closed";
+          results_visibility: "staff" | "respondents";
+          auto_remind: boolean;
           created_by: string | null;
           created_by_licencie_id: string | null;
           targeted_count: number | null;
@@ -936,6 +938,8 @@ export interface Database {
           audience_no_category?: boolean;
           audience_team_ids?: string[];
           status?: "draft" | "sent" | "closed";
+          results_visibility?: "staff" | "respondents";
+          auto_remind?: boolean;
           created_by?: string | null;
           created_by_licencie_id?: string | null;
           targeted_count?: number | null;
@@ -984,8 +988,32 @@ export interface Database {
       >;
 
       response_reminders: Table<
-        { id: string; club_id: string; subject_type: "match" | "poll"; subject_id: string; sent_by: string | null; recipient_count: number; created_at: string },
-        { id?: string; club_id: string; subject_type: "match" | "poll"; subject_id: string; sent_by?: string | null; recipient_count?: number; created_at?: string }
+        {
+          id: string;
+          club_id: string;
+          subject_type: "club_poll" | "match_availability" | "match_convocation" | "training";
+          subject_id: string;
+          team_id: string | null;
+          automatic: boolean;
+          sent_by_user_id: string | null;
+          sent_by_licencie_id: string | null;
+          licencie_ids: string[];
+          message: string | null;
+          created_at: string;
+        },
+        {
+          id?: string;
+          club_id: string;
+          subject_type: "club_poll" | "match_availability" | "match_convocation" | "training";
+          subject_id: string;
+          team_id?: string | null;
+          automatic?: boolean;
+          sent_by_user_id?: string | null;
+          sent_by_licencie_id?: string | null;
+          licencie_ids?: string[];
+          message?: string | null;
+          created_at?: string;
+        }
       >;
 
       account_push_tokens: Table<
