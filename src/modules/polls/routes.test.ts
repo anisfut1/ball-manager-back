@@ -1,0 +1,530 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { buildFakeClubSupabase, makeFakeClubSupabaseState, type FakeClubSupabaseState, type FakeLicencieRow } from "../../test-support/fake-club-supabase.js";
+import { resetRateLimits } from "../../security/rate-limit.js";
+import type { PollDto, PollRecipientListDto, PollResultsDto } from "../../contracts/polls.js";
+
+/** Sondages du club, espace admin. Données fictives. */
+let state: FakeClubSupabaseState;
+const users: Record<string, string> = {
+  admin: "admin@example.test",
+  corr: "corr@example.test",
+  joueur: "joueur@example.test",
+  parent: "parent@example.test",
+  coach: "coach@example.test",
+  tables: "tables@example.test",
+  adminb: "adminb@example.test",
+};
+
+vi.mock("../../auth/jwt.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../auth/jwt.js")>();
+  return {
+    ...actual,
+    verifyAccessToken: vi.fn(async (token: string) => {
+      const id = token.replace(/^jwt-/, "");
+      if (!users[id]) throw new Error("jeton invalide");
+      return { id, email: users[id], emailConfirmed: true };
+    }),
+  };
+});
+
+vi.mock("../../db/client.js", () => ({
+  createUserSupabaseClient: () => buildFakeClubSupabase(state),
+  createServiceSupabaseClient: () => buildFakeClubSupabase(state),
+  createAnonSupabaseClient: () => ({}),
+}));
+
+const notifyMock = vi.hoisted(() => vi.fn(async () => undefined));
+vi.mock("../push/service.js", async (importOriginal) => ({ ...(await importOriginal<typeof import("../push/service.js")>()), notify: notifyMock }));
+
+const { app } = await import("../../app.js");
+
+const CLUB_A = { id: "aaaaaaaa-0000-0000-0000-000000000000", slug: "club-a", name: "Club A", short_name: null, logo_url: null, accent_color: null, timezone: "Europe/Paris", status: "active" as const, ffbb_club_id: "A1", ffbb_enabled: true, ffbb_next_sync_at: null };
+const CLUB_B = { ...CLUB_A, id: "bbbbbbbb-0000-0000-0000-000000000000", slug: "club-b", name: "Club B", ffbb_club_id: "B1" };
+
+const T11 = "77777777-7777-4777-8777-000000000011";
+const T15 = "77777777-7777-4777-8777-000000000015";
+const TSE = "77777777-7777-4777-8777-000000000099";
+const TB = "77777777-7777-4777-8777-0000000000bb";
+
+const ANA = "66666666-6666-4666-8666-000000000001"; // U13 en équipe U15 → U15, compte lié
+const BEN = "66666666-6666-4666-8666-000000000002"; // sans équipe ni catégorie, session d'appareil valide
+const CLEO = "66666666-6666-4666-8666-000000000003"; // U11 (équipe), lien `request` seulement
+const DAN = "66666666-6666-4666-8666-000000000004"; // U11 (libellé), lien personnel expiré
+const EVA = "66666666-6666-4666-8666-000000000005"; // Seniors (équipe SE), compte lié sans jeton push
+const FAY = "66666666-6666-4666-8666-000000000006"; // U9, aucun accès
+const OLD = "66666666-6666-4666-8666-000000000007"; // inactive
+const ZOE = "66666666-6666-4666-8666-0000000000bb"; // autre club
+const LATE = "66666666-6666-4666-8666-000000000008"; // ajoutée après l'envoi
+
+const SENTINELS = ["fuite@example.test", "0600000000", "LIC-SENTINELLE", "1990-01-01"];
+
+function lic(id: string, firstName: string, lastName: string, extra: Partial<FakeLicencieRow> & Record<string, unknown> = {}): FakeLicencieRow {
+  return { id, club_id: CLUB_A.id, first_name: firstName, last_name: lastName, license_number: "LIC-SENTINELLE", birth_date: "1990-01-01", email: "fuite@example.test", phone: "0600000000", photo_url: null, active: true, team_id: null, category_label: null, ...extra } as FakeLicencieRow;
+}
+
+const call = (path: string, init: { method?: string; body?: unknown; as?: string } = {}) =>
+  app.request(path, {
+    method: init.method ?? "GET",
+    headers: { "content-type": "application/json", ...(init.as ? { authorization: `Bearer jwt-${init.as}` } : {}) },
+    body: init.body === undefined ? undefined : JSON.stringify(init.body),
+  });
+const polls = (path = "", init: { method?: string; body?: unknown; as?: string } = {}) => call(`/v1/clubs/${CLUB_A.id}/polls${path}`, { as: "admin", ...init });
+const json = async <T>(res: Response) => (await res.json()) as T;
+const errorCode = async (res: Response) => (await res.json() as { error: { code: string } }).error.code;
+
+const inDays = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString();
+const draftBody = (over: Record<string, unknown> = {}) => ({ question: "Quel jour pour le repas du club ?", answerType: "single", options: ["Vendredi", "Samedi"], closesAt: inDays(7), audience: { type: "all" }, ...over });
+
+async function createPoll(over: Record<string, unknown> = {}, as = "admin"): Promise<PollDto> {
+  const res = await polls("", { method: "POST", body: draftBody(over), as });
+  expect(res.status).toBe(201);
+  return json<PollDto>(res);
+}
+async function sentPoll(over: Record<string, unknown> = {}): Promise<PollDto> {
+  const poll = await createPoll(over);
+  const res = await polls(`/${poll.id}/send`, { method: "POST" });
+  expect(res.status).toBe(200);
+  return json<PollDto>(res);
+}
+function answer(pollId: string, licencieId: string, fields: { option_ids?: string[]; text_answer?: string }) {
+  state.clubPollResponses.push({ poll_id: pollId, club_id: CLUB_A.id, licencie_id: licencieId, option_ids: fields.option_ids ?? null, text_answer: fields.text_answer ?? null, answered_via: "account", answered_at: "2026-12-12T10:00:00.000Z" });
+}
+
+beforeEach(() => {
+  resetRateLimits();
+  notifyMock.mockClear();
+  const future = new Date(Date.now() + 86_400_000).toISOString();
+  const past = new Date(Date.now() - 86_400_000).toISOString();
+  const link = (user: string, licencieId: string, source: string, status = "active") => ({ id: `${user}-${licencieId}`, club_id: CLUB_A.id, user_id: user, licencie_id: licencieId, status, source, created_at: "2026-01-01T00:00:00Z" });
+  const member = (id: string, user: string, clubId = CLUB_A.id) => ({ id, club_id: clubId, user_id: user, status: "active" as const });
+  state = makeFakeClubSupabaseState({
+    clubs: [{ ...CLUB_A }, { ...CLUB_B }],
+    teams: [
+      { id: T11, club_id: CLUB_A.id, name: "U11 1", category: "U11", sexe: "M", numero_equipe: "1", active: true },
+      { id: T15, club_id: CLUB_A.id, name: "U15 1", category: "U15", sexe: "F", numero_equipe: "1", active: true },
+      { id: TSE, club_id: CLUB_A.id, name: "Seniors 1", category: "SE", sexe: "M", numero_equipe: "1", active: true },
+      { id: TB, club_id: CLUB_B.id, name: "U13 B", category: "U13", sexe: null, numero_equipe: null, active: true },
+    ],
+    licencies: [
+      lic(ANA, "Ana", "Martin", { team_id: T15, category_label: "U13" }),
+      lic(BEN, "Ben", "Durand"),
+      lic(CLEO, "Cléo", "Bernard", { team_id: T11 }),
+      lic(DAN, "Dan", "Petit", { category_label: "U11" }),
+      lic(EVA, "Eva", "Roux", { team_id: TSE }),
+      lic(FAY, "Fay", "Moreau", { category_label: "U9" }),
+      lic(OLD, "Old", "Ancien", { active: false, category_label: "U9" }),
+      { ...lic(ZOE, "Zoé", "Autre", { team_id: TB }), club_id: CLUB_B.id } as FakeLicencieRow,
+    ],
+    memberships: [
+      member("55555555-5555-4555-8555-000000000001", "admin"),
+      member("55555555-5555-4555-8555-000000000002", "corr"),
+      member("55555555-5555-4555-8555-000000000003", "joueur"),
+      member("55555555-5555-4555-8555-000000000004", "parent"),
+      member("55555555-5555-4555-8555-000000000005", "coach"),
+      member("55555555-5555-4555-8555-000000000006", "tables"),
+      member("55555555-5555-4555-8555-00000000000b", "adminb", CLUB_B.id),
+    ],
+    roles: [
+      { membership_id: "55555555-5555-4555-8555-000000000001", role: "club_admin", scope_team_id: null },
+      { membership_id: "55555555-5555-4555-8555-000000000002", role: "correspondant_club", scope_team_id: null },
+      { membership_id: "55555555-5555-4555-8555-000000000003", role: "joueur", scope_team_id: null },
+      { membership_id: "55555555-5555-4555-8555-000000000004", role: "parent", scope_team_id: null },
+      { membership_id: "55555555-5555-4555-8555-000000000005", role: "coach", scope_team_id: null },
+      { membership_id: "55555555-5555-4555-8555-000000000006", role: "responsable_tables", scope_team_id: null },
+      { membership_id: "55555555-5555-4555-8555-00000000000b", role: "club_admin", scope_team_id: null },
+    ],
+    // Ana : compte lié, aucun jeton push enregistré. Cléo : lien sans preuve (`request`). Eva : compte lié.
+    accountLinks: [link("u-ana", ANA, "personal_link"), link("u-cleo", CLEO, "request"), link("u-eva", EVA, "email_match"), link("u-fay", FAY, "invite", "pending")],
+    publicTokens: [
+      { id: "tok-ben", club_id: CLUB_A.id, licencie_id: BEN, token_hash: "h1", email: null, created_at: "2026-01-01T00:00:00Z", revoked_at: null, revoked_by: null, expires_at: future },
+      { id: "tok-dan", club_id: CLUB_A.id, licencie_id: DAN, token_hash: "h2", email: null, created_at: "2026-01-01T00:00:00Z", revoked_at: null, revoked_by: null, expires_at: past },
+    ],
+    deviceSessions: [
+      { id: "sess-ben", club_id: CLUB_A.id, expires_at: future, revoked_at: null },
+      { id: "sess-dan", club_id: CLUB_A.id, expires_at: future, revoked_at: null },
+    ],
+    deviceSessionGrants: [
+      { session_id: "sess-ben", club_id: CLUB_A.id, licencie_id: BEN, token_id: "tok-ben" },
+      { session_id: "sess-dan", club_id: CLUB_A.id, licencie_id: DAN, token_id: "tok-dan" },
+    ],
+  } as Partial<FakeClubSupabaseState>);
+});
+
+const ALL_ROUTES: { method: string; path: (id: string) => string; body?: unknown }[] = [
+  { method: "GET", path: () => "/categories" },
+  { method: "GET", path: () => "" },
+  { method: "POST", path: () => "", body: draftBody() },
+  { method: "POST", path: () => "/audience-preview", body: { audience: { type: "all" } } },
+  { method: "GET", path: (id) => `/${id}` },
+  { method: "PATCH", path: (id) => `/${id}`, body: { question: "Autre question ?" } },
+  { method: "DELETE", path: (id) => `/${id}` },
+  { method: "POST", path: (id) => `/${id}/send` },
+  { method: "POST", path: (id) => `/${id}/close` },
+  { method: "GET", path: (id) => `/${id}/results` },
+  { method: "GET", path: (id) => `/${id}/recipients` },
+  { method: "GET", path: (id) => `/${id}/export.csv` },
+];
+
+describe("droits", () => {
+  it.each(["joueur", "parent", "coach", "tables"])("%s : 403 POLL_MANAGER_REQUIRED sur chaque route", async (who) => {
+    const poll = await sentPoll();
+    for (const route of ALL_ROUTES) {
+      const res = await polls(route.path(poll.id), { method: route.method, body: route.body, as: who });
+      expect(res.status, `${route.method} ${route.path(poll.id)}`).toBe(403);
+      expect(await errorCode(res)).toBe("POLL_MANAGER_REQUIRED");
+    }
+  });
+
+  it("sans jeton : 401 ; autre club : 404 sur chaque route", async () => {
+    const poll = await sentPoll();
+    expect((await call(`/v1/clubs/${CLUB_A.id}/polls`)).status).toBe(401);
+    for (const route of ALL_ROUTES) {
+      const res = await polls(route.path(poll.id), { method: route.method, body: route.body, as: "adminb" });
+      expect(res.status, `${route.method} ${route.path(poll.id)}`).toBe(404);
+    }
+  });
+
+  it("correspondant_club : tout, sauf l'export CSV", async () => {
+    const sent = await sentPoll();
+    const as = "corr";
+    expect((await polls("/categories", { as })).status).toBe(200);
+    expect((await polls("", { as })).status).toBe(200);
+    expect((await polls("/audience-preview", { method: "POST", body: { audience: { type: "all" } }, as })).status).toBe(200);
+    expect((await polls(`/${sent.id}`, { as })).status).toBe(200);
+    expect((await polls(`/${sent.id}/results`, { as })).status).toBe(200);
+    expect((await polls(`/${sent.id}/recipients`, { as })).status).toBe(200);
+    const draft = await createPoll({}, as);
+    expect((await polls(`/${draft.id}`, { method: "PATCH", body: { question: "Autre question ?" }, as })).status).toBe(200);
+    expect((await polls(`/${draft.id}/send`, { method: "POST", as })).status).toBe(200);
+    expect((await polls(`/${draft.id}/close`, { method: "POST", as })).status).toBe(200);
+    const other = await createPoll({}, as);
+    expect((await polls(`/${other.id}`, { method: "DELETE", as })).status).toBe(204);
+    const exported = await polls(`/${sent.id}/export.csv`, { as });
+    expect(exported.status).toBe(403);
+    expect(await errorCode(exported)).toBe("POLL_EXPORT_ADMIN_ONLY");
+  });
+
+  it("club_admin : 200 partout, export compris", async () => {
+    const poll = await sentPoll();
+    expect((await polls(`/${poll.id}/export.csv`)).status).toBe(200);
+    expect((await polls(`/${poll.id}/results`)).status).toBe(200);
+  });
+});
+
+describe("catégories et brouillons", () => {
+  it("liste les catégories des licenciés actifs, « Sans catégorie » en dernier", async () => {
+    const res = await json<{ categories: { category: string | null; label: string; count: number }[] }>(await polls("/categories"));
+    expect(res.categories).toEqual([
+      { category: "U9", label: "U9", count: 1 },
+      { category: "U11", label: "U11", count: 2 },
+      { category: "U15", label: "U15", count: 1 },
+      { category: "Seniors", label: "Seniors", count: 1 },
+      { category: null, label: "Sans catégorie", count: 1 },
+    ]);
+  });
+
+  it("crée, relit, modifie et supprime un brouillon", async () => {
+    const poll = await createPoll({ details: "Au gymnase" });
+    expect(poll).toMatchObject({ status: "draft", open: false, scope: "club", details: "Au gymnase", targeted: null });
+    expect(poll.options.map((o) => o.label)).toEqual(["Vendredi", "Samedi"]);
+
+    const patched = await json<PollDto>(await polls(`/${poll.id}`, { method: "PATCH", body: { question: "Quel soir ?", options: ["Jeudi", "Vendredi", "Samedi"] } }));
+    expect(patched.question).toBe("Quel soir ?");
+    expect(patched.options.map((o) => o.label)).toEqual(["Jeudi", "Vendredi", "Samedi"]);
+    expect(state.clubPollOptions).toHaveLength(3);
+
+    expect((await polls(`/${poll.id}`, { method: "DELETE" })).status).toBe(204);
+    expect(state.clubPolls).toHaveLength(0);
+    expect((await polls(`/${poll.id}`)).status).toBe(404);
+  });
+
+  it("validations : options, texte libre, date, catégorie, équipe", async () => {
+    const bad = async (over: Record<string, unknown>, status = 400) => {
+      const res = await polls("", { method: "POST", body: draftBody(over) });
+      expect(res.status, JSON.stringify(over)).toBe(status);
+      return errorCode(res);
+    };
+    await bad({ options: ["Seul"] });
+    await bad({ options: [] });
+    await bad({ options: ["Oui", "oui"] });
+    await bad({ options: Array.from({ length: 21 }, (_, i) => `Choix ${i}`) });
+    await bad({ options: ["Oui", "x".repeat(121)] });
+    await bad({ answerType: "text", options: ["Oui", "Non"] });
+    await bad({ question: "" });
+    await bad({ question: "x".repeat(201) });
+    await bad({ details: "x".repeat(1001) });
+    expect(await bad({ closesAt: inDays(-1) })).toBe("CLOSES_AT_PAST");
+    expect(await bad({ audience: { type: "categories", categories: ["U7"] } })).toBe("UNKNOWN_CATEGORY");
+    expect(await bad({ audience: { type: "categories", categories: ["U11", "Benjamins"] } })).toBe("UNKNOWN_CATEGORY");
+    expect(await bad({ audience: { type: "categories", categories: [] } })).toBe("AUDIENCE_EMPTY");
+    expect(await bad({ audience: { type: "teams", teamIds: [TB] } })).toBe("UNKNOWN_TEAM");
+    expect(await bad({ audience: { type: "all", categories: ["U11"] } })).toBe("AUDIENCE_INVALID");
+    expect(await bad({ scope: "team" })).toBe("BAD_REQUEST");
+
+    const text = await polls("", { method: "POST", body: draftBody({ answerType: "text", options: undefined }) });
+    expect(text.status).toBe(201);
+    expect((await json<PollDto>(text)).options).toEqual([]);
+    const sansCategorie = await polls("", { method: "POST", body: draftBody({ audience: { type: "categories", categories: [null, "U11"] } }) });
+    expect(sansCategorie.status).toBe(201);
+    expect((await json<PollDto>(sansCategorie)).audience.categories).toEqual(["U11", null]);
+  });
+
+  it("visibilité des résultats et relance automatique : défauts, validation, modification", async () => {
+    const poll = await createPoll();
+    expect(poll).toMatchObject({ resultsVisibility: "staff", autoRemind: true });
+    expect(state.clubPolls[0]).toMatchObject({ results_visibility: "staff", auto_remind: true });
+
+    const bad = await polls("", { method: "POST", body: draftBody({ resultsVisibility: "public" }) });
+    expect(bad.status).toBe(400);
+    expect((await polls("", { method: "POST", body: draftBody({ autoRemind: "oui" }) })).status).toBe(400);
+    expect((await polls(`/${poll.id}`, { method: "PATCH", body: { resultsVisibility: "public" } })).status).toBe(400);
+
+    const explicit = await createPoll({ resultsVisibility: "respondents", autoRemind: false });
+    expect(explicit).toMatchObject({ resultsVisibility: "respondents", autoRemind: false });
+
+    const patched = await json<PollDto>(await polls(`/${poll.id}`, { method: "PATCH", body: { resultsVisibility: "respondents", autoRemind: false } }));
+    expect(patched).toMatchObject({ resultsVisibility: "respondents", autoRemind: false });
+    const list = await json<{ polls: PollDto[] }>(await polls(""));
+    expect(list.polls.find((p) => p.id === poll.id)).toMatchObject({ resultsVisibility: "respondents", autoRemind: false });
+
+    await polls(`/${poll.id}/send`, { method: "POST" });
+    for (const body of [{ resultsVisibility: "staff" }, { autoRemind: true }]) {
+      const res = await polls(`/${poll.id}`, { method: "PATCH", body });
+      expect(res.status).toBe(409);
+      expect(await errorCode(res)).toBe("POLL_ALREADY_SENT");
+    }
+    expect(state.clubPolls.find((p) => p.id === poll.id)).toMatchObject({ results_visibility: "respondents", auto_remind: false });
+  });
+
+  it("un sondage envoyé ne se modifie ni ne se supprime plus", async () => {
+    const poll = await sentPoll();
+    for (const res of [await polls(`/${poll.id}`, { method: "PATCH", body: { question: "Autre ?" } }), await polls(`/${poll.id}`, { method: "DELETE" }), await polls(`/${poll.id}/send`, { method: "POST" })]) {
+      expect(res.status).toBe(409);
+      expect(await errorCode(res)).toBe("POLL_ALREADY_SENT");
+    }
+  });
+
+  it("aperçu d'audience : effectifs sans rien écrire", async () => {
+    const all = await json<{ targeted: number; reachable: number; unreachable: number }>(await polls("/audience-preview", { method: "POST", body: { audience: { type: "all" } } }));
+    expect(all).toEqual({ targeted: 6, reachable: 3, unreachable: 3 });
+    const u11 = await json<typeof all>(await polls("/audience-preview", { method: "POST", body: { audience: { type: "categories", categories: ["U11"] } } }));
+    expect(u11).toEqual({ targeted: 2, reachable: 0, unreachable: 2 });
+    const none = await json<typeof all>(await polls("/audience-preview", { method: "POST", body: { audience: { type: "categories", categories: [null] } } }));
+    expect(none).toEqual({ targeted: 1, reachable: 1, unreachable: 0 });
+    const teams = await json<typeof all>(await polls("/audience-preview", { method: "POST", body: { audience: { type: "teams", teamIds: [T15, TSE] } } }));
+    expect(teams).toEqual({ targeted: 2, reachable: 2, unreachable: 0 });
+    expect((await polls("/audience-preview", { method: "POST", body: { audience: { type: "categories", categories: ["U7"] } } })).status).toBe(400);
+    expect(state.clubPolls).toHaveLength(0);
+    expect(state.clubPollRecipients).toHaveLength(0);
+    expect(state.reachableLicencieIdsCalls.every((c) => c.p_club_id === CLUB_A.id)).toBe(true);
+  });
+
+  it("audience staff : public_admin, public_coordinator ou public_coach", async () => {
+    state.licencies.find((l) => l.id === ANA)!.public_coach = true;
+    state.licencies.find((l) => l.id === BEN)!.public_admin = true;
+    state.licencies.find((l) => l.id === FAY)!.public_coordinator = true;
+    const preview = await json<{ targeted: number; reachable: number }>(await polls("/audience-preview", { method: "POST", body: { audience: { type: "staff" } } }));
+    expect(preview).toEqual({ targeted: 3, reachable: 2, unreachable: 1 });
+  });
+});
+
+describe("envoi", () => {
+  it("fige les destinataires ; un lien `request` et un lien expiré ne sont pas joignables ; un compte sans jeton push l'est", async () => {
+    const sent = await sentPoll();
+    expect(sent).toMatchObject({ status: "sent", open: true, targeted: 6, reachable: 3 });
+    const byId = new Map(state.clubPollRecipients.map((r) => [r.licencie_id, r]));
+    expect([...byId.keys()].sort()).toEqual([ANA, BEN, CLEO, DAN, EVA, FAY].sort());
+    expect(byId.get(ANA)).toMatchObject({ reachable: true, category: "U15", team_id: T15 });
+    expect(byId.get(BEN)).toMatchObject({ reachable: true, category: null, team_id: null });
+    expect(byId.get(CLEO)).toMatchObject({ reachable: false, category: "U11" });
+    expect(byId.get(DAN)).toMatchObject({ reachable: false, category: "U11" });
+    expect(byId.get(EVA)).toMatchObject({ reachable: true, category: "Seniors" });
+    expect(byId.get(FAY)).toMatchObject({ reachable: false, category: "U9" });
+    expect(state.accountPushTokens).toHaveLength(0);
+
+    // Figé : une arrivée tardive ne change ni les effectifs ni les destinataires.
+    state.licencies.push(lic(LATE, "Léa", "Tardive", { team_id: T15 }));
+    state.accountLinks.push({ id: "late", club_id: CLUB_A.id, user_id: "u-late", licencie_id: LATE, status: "active", source: "personal_link" });
+    const results = await json<PollResultsDto>(await polls(`/${sent.id}/results`));
+    expect(results.totals).toMatchObject({ targeted: 6, reachable: 3 });
+    expect((await json<PollDto>(await polls(`/${sent.id}`))).targeted).toBe(6);
+    expect(state.clubPollRecipients).toHaveLength(6);
+    const preview = await json<{ targeted: number }>(await polls("/audience-preview", { method: "POST", body: { audience: { type: "all" } } }));
+    expect(preview.targeted).toBe(7);
+  });
+
+  it("notifie une fois, les seuls joignables, sans la question", async () => {
+    const question = "Question confidentielle sur la cotisation ?";
+    const sent = await sentPoll({ question });
+    expect(notifyMock).toHaveBeenCalledTimes(1);
+    const input = (notifyMock.mock.calls[0] as unknown as [unknown, { clubId: string; kind: string; dedupeKey: string; licencieIds: string[]; title: string; body: string; path: (slug: string) => string }])[1];
+    expect(input.clubId).toBe(CLUB_A.id);
+    expect(input.kind).toBe("POLL_NEW");
+    expect(input.dedupeKey).toBe(`poll:${sent.id}:new`);
+    expect([...input.licencieIds].sort()).toEqual([ANA, BEN, EVA].sort());
+    expect(input.title).toBe("Sondage du club");
+    expect(input.body).toBe("Le club te pose une question, réponds dans l'app.");
+    expect(`${input.title} ${input.body} ${input.path("club-a")}`).not.toContain("confidentielle");
+    expect(input.path("club-a")).toBe(`/c/club-a/sondages/${sent.id}`);
+
+    await polls(`/${sent.id}/send`, { method: "POST" });
+    expect(notifyMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("audience sans joignable : 409 POLL_EMPTY_AUDIENCE, le brouillon reste un brouillon", async () => {
+    const poll = await createPoll({ audience: { type: "categories", categories: ["U11"] } });
+    const res = await polls(`/${poll.id}/send`, { method: "POST" });
+    expect(res.status).toBe(409);
+    expect(await errorCode(res)).toBe("POLL_EMPTY_AUDIENCE");
+    expect(notifyMock).not.toHaveBeenCalled();
+    expect(state.clubPollRecipients).toHaveLength(0);
+    expect((await json<PollDto>(await polls(`/${poll.id}`))).status).toBe("draft");
+  });
+
+  it("date de fin passée au moment de l'envoi : 409", async () => {
+    const poll = await createPoll();
+    state.clubPolls[0]!.closes_at = inDays(-1);
+    const res = await polls(`/${poll.id}/send`, { method: "POST" });
+    expect(res.status).toBe(409);
+    expect(await errorCode(res)).toBe("POLL_CLOSES_AT_PAST");
+  });
+
+  it("clôture : sent → closed, une seule fois ; ouvert se calcule avec la date de fin", async () => {
+    const sent = await sentPoll();
+    expect((await json<PollDto>(await polls(`/${sent.id}/close`, { method: "POST" }))).status).toBe("closed");
+    const again = await polls(`/${sent.id}/close`, { method: "POST" });
+    expect(again.status).toBe(409);
+    expect(await errorCode(again)).toBe("POLL_ALREADY_CLOSED");
+
+    const other = await sentPoll();
+    state.clubPolls.find((p) => p.id === other.id)!.closes_at = inDays(-1);
+    expect(await json<PollDto>(await polls(`/${other.id}`))).toMatchObject({ status: "sent", open: false });
+
+    const draft = await createPoll();
+    expect((await polls(`/${draft.id}/close`, { method: "POST" })).status).toBe(409);
+  });
+});
+
+describe("résultats", () => {
+  it("par catégorie : surclassé compté dans l'équipe, « Sans catégorie », filtre cohérent", async () => {
+    const sent = await sentPoll();
+    const [vendredi, samedi] = sent.options;
+    answer(sent.id, ANA, { option_ids: [vendredi!.id] });
+    answer(sent.id, BEN, { option_ids: [samedi!.id] });
+    answer(sent.id, EVA, { option_ids: [vendredi!.id] });
+
+    const all = await json<PollResultsDto>(await polls(`/${sent.id}/results`));
+    expect(all.totals).toEqual({ targeted: 6, reachable: 3, unreachable: 3, answered: 3, noResponse: 3 });
+    expect(all.options.map((o) => [o.label, o.count])).toEqual([["Vendredi", 2], ["Samedi", 1]]);
+    expect(all.reminders).toEqual({ used: 0, max: 3, history: [] });
+    expect(all.byCategory.map((c) => [c.category, c.label, c.targeted, c.reachable, c.answered])).toEqual([
+      ["U9", "U9", 1, 0, 0],
+      ["U11", "U11", 2, 0, 0],
+      ["U15", "U15", 1, 1, 1],
+      ["Seniors", "Seniors", 1, 1, 1],
+      [null, "Sans catégorie", 1, 1, 1],
+    ]);
+    expect(all.byCategory.find((c) => c.category === "U15")!.options.map((o) => o.count)).toEqual([1, 0]);
+
+    const filtered = await json<PollResultsDto>(await polls(`/${sent.id}/results?categories=U15,_none`));
+    expect(filtered.totals).toEqual({ targeted: 2, reachable: 2, unreachable: 0, answered: 2, noResponse: 0 });
+    expect(filtered.byCategory.map((c) => c.category)).toEqual(["U15", null]);
+    expect(filtered.options.map((o) => o.count)).toEqual([1, 1]);
+    expect(filtered.byCategory.reduce((n, c) => n + c.targeted, 0)).toBe(filtered.totals.targeted);
+
+    const unknown = await polls(`/${sent.id}/results?categories=U7`);
+    expect(unknown.status).toBe(400);
+    expect(await errorCode(unknown)).toBe("UNKNOWN_CATEGORY");
+  });
+
+  it("un brouillon n'a pas de résultats ; sondage à texte libre : options vides", async () => {
+    const draft = await createPoll();
+    expect((await polls(`/${draft.id}/results`)).status).toBe(409);
+    const text = await sentPoll({ answerType: "text", options: undefined });
+    answer(text.id, ANA, { text_answer: "Une idée" });
+    const results = await json<PollResultsDto>(await polls(`/${text.id}/results`));
+    expect(results.options).toEqual([]);
+    expect(results.totals.answered).toBe(1);
+    expect(results.byCategory.every((c) => c.options.length === 0)).toBe(true);
+  });
+});
+
+describe("destinataires", () => {
+  it("filtres, recherche et pagination par curseur", async () => {
+    const sent = await sentPoll();
+    const [vendredi] = sent.options;
+    answer(sent.id, ANA, { option_ids: [vendredi!.id] });
+    answer(sent.id, EVA, { option_ids: [vendredi!.id] });
+    const list = async (query = "") => json<PollRecipientListDto>(await polls(`/${sent.id}/recipients${query}`));
+    const names = (r: PollRecipientListDto) => r.recipients.map((x) => x.firstName);
+
+    expect(names(await list())).toEqual(["Cléo", "Ben", "Dan", "Fay", "Ana", "Eva"].sort((a, b) => ({ Ana: "Martin", Ben: "Durand", Cléo: "Bernard", Dan: "Petit", Eva: "Roux", Fay: "Moreau" }[a]!).localeCompare({ Ana: "Martin", Ben: "Durand", Cléo: "Bernard", Dan: "Petit", Eva: "Roux", Fay: "Moreau" }[b]!, "fr")));
+    expect(names(await list("?status=answered")).sort()).toEqual(["Ana", "Eva"]);
+    expect(names(await list("?status=no_response")).sort()).toEqual(["Ben", "Cléo", "Dan", "Fay"]);
+    expect(names(await list("?status=unreachable")).sort()).toEqual(["Cléo", "Dan", "Fay"]);
+    expect(names(await list(`?status=option:${vendredi!.id}`)).sort()).toEqual(["Ana", "Eva"]);
+    expect(names(await list("?categories=U11"))).toEqual(["Cléo", "Dan"]);
+    expect(names(await list("?categories=_none"))).toEqual(["Ben"]);
+    expect(names(await list("?q=cleo"))).toEqual(["Cléo"]);
+    expect(names(await list("?q=ROUX"))).toEqual(["Eva"]);
+
+    const first = await list("?limit=4");
+    expect(first.recipients).toHaveLength(4);
+    expect(first.total).toBe(6);
+    expect(first.nextCursor).toBe("4");
+    const second = await list(`?limit=4&cursor=${first.nextCursor}`);
+    expect(second.recipients).toHaveLength(2);
+    expect(second.nextCursor).toBeNull();
+    expect(new Set([...first.recipients, ...second.recipients].map((r) => r.licencieId)).size).toBe(6);
+
+    const ana = (await list("?q=ana")).recipients[0]!;
+    expect(ana).toMatchObject({ category: "U15", team: { id: T15 }, reachable: true, response: { optionLabels: ["Vendredi"], text: null } });
+    expect(ana.answeredAt).toBe("2026-12-12T10:00:00.000Z");
+
+    for (const bad of ["?status=nimporte", `?status=option:${T11}`, "?cursor=abc", "?cursor=-1"]) expect((await polls(`/${sent.id}/recipients${bad}`)).status, bad).toBe(400);
+    expect((await polls(`/${sent.id}/recipients?categories=U7`)).status).toBe(400);
+    const draft = await createPoll();
+    expect((await polls(`/${draft.id}/recipients`)).status).toBe(409);
+  });
+});
+
+describe("export CSV", () => {
+  it("en-tête, BOM, échappement (virgule, guillemet, retour à la ligne) et formules neutralisées", async () => {
+    const text = await sentPoll({ answerType: "text", options: undefined });
+    answer(text.id, ANA, { text_answer: 'Oui, "bien sûr"\nà samedi' });
+    answer(text.id, EVA, { text_answer: "=1+1" });
+    const res = await polls(`/${text.id}/export.csv`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("text/csv");
+    expect(res.headers.get("content-disposition")).toContain("attachment");
+    const bytes = new Uint8Array(await res.clone().arrayBuffer());
+    expect([...bytes.slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+    const body = await res.text();
+    expect(body.startsWith("Prénom,Nom,Catégorie,Équipe,Joignable,Réponse,Date de réponse\r\n")).toBe(true);
+    expect(body).toContain('Ana,Martin,U15,U15 1 (F),Oui,"Oui, ""bien sûr""\nà samedi",2026-12-12T10:00:00.000Z\r\n');
+    expect(body).toContain("Eva,Roux,Seniors,Seniors 1 (M),Oui,'=1+1,2026-12-12T10:00:00.000Z\r\n");
+    expect(body).toContain("Ben,Durand,Sans catégorie,,Oui,,\r\n");
+    expect(body).toContain("Fay,Moreau,U9,,Non,,\r\n");
+  });
+
+  it("choix multiples : libellés séparés par « | »", async () => {
+    const sent = await sentPoll({ answerType: "multiple" });
+    answer(sent.id, ANA, { option_ids: sent.options.map((o) => o.id) });
+    expect(await (await polls(`/${sent.id}/export.csv`)).text()).toContain(",Oui,Vendredi | Samedi,");
+  });
+});
+
+describe("aucune donnée personnelle ne sort", () => {
+  it("ni recipients, ni results, ni sondage, ni export ne contiennent e-mail, téléphone, numéro de licence ou date de naissance", async () => {
+    const sent = await sentPoll();
+    answer(sent.id, ANA, { option_ids: [sent.options[0]!.id] });
+    const bodies = await Promise.all(
+      [`/${sent.id}`, `/${sent.id}/recipients`, `/${sent.id}/recipients?limit=200&q=a`, `/${sent.id}/results`, `/${sent.id}/results?categories=U15`, `/${sent.id}/export.csv`, "", "/categories"].map(async (path) => (await polls(path)).text()),
+    );
+    expect(bodies.every((b) => b.length > 2)).toBe(true);
+    for (const body of bodies) for (const sentinel of SENTINELS) expect(body).not.toContain(sentinel);
+    for (const body of bodies.slice(1, 3)) {
+      for (const key of ["email", "phone", "licenseNumber", "license_number", "birthDate", "birth_date"]) expect(body).not.toContain(key);
+    }
+  });
+});

@@ -1,0 +1,603 @@
+import type { DbClient } from "../../db/client.js";
+import type { ClubRole, Database } from "../../db/types.js";
+import { badRequest, conflict, notFound } from "../../api-error.js";
+import { paths } from "../../links/links.js";
+import { notify } from "../push/service.js";
+import { formatTeamNameWithGender } from "../../util/team-name.js";
+import type {
+  CreatePollDto,
+  PollAudienceDto,
+  PollAudiencePreviewDto,
+  PollDto,
+  PollRecipientDto,
+  PollRecipientListDto,
+  PollResultsDto,
+  UpdatePollDto,
+} from "../../contracts/polls.js";
+import { NO_CATEGORY_LABEL, compareCategories, pollCategoryOf } from "./category.js";
+
+/**
+ * Sondages du club, côté admin (club_admin et correspondant_club).
+ *
+ * - Les destinataires sont figés à l'envoi (`club_poll_recipients`) : catégorie,
+ *   équipe et « joignable » ne changent plus ensuite.
+ * - « Joignable » = peut voir le sondage (lien de compte actif hors `request`,
+ *   ou session d'appareil valide), jamais « a un jeton de notification ».
+ * - Aucune route ne renvoie d'e-mail, de téléphone, de date de naissance ni de
+ *   numéro de licence : les colonnes lues sur `licencies` sont listées une à une.
+ */
+
+export interface PollCtx {
+  db: DbClient;
+  clubId: string;
+  clubSlug: string;
+  userId: string;
+  membershipId: string;
+  roles: readonly ClubRole[];
+}
+
+export const POLL_MIN_OPTIONS = 2;
+export const POLL_MAX_OPTIONS = 20;
+export const POLL_MAX_REMINDERS = 3;
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PAGE_SIZE = 1000;
+const INSERT_CHUNK = 500;
+
+type PollRow = {
+  id: string;
+  club_id: string;
+  scope: "club" | "team";
+  question: string;
+  details: string | null;
+  answer_type: "single" | "multiple" | "text";
+  audience_type: "all" | "categories" | "teams" | "staff";
+  audience_categories: string[];
+  audience_no_category: boolean;
+  audience_team_ids: string[];
+  status: "draft" | "sent" | "closed";
+  results_visibility: "staff" | "respondents";
+  auto_remind: boolean;
+  targeted_count: number | null;
+  reachable_count: number | null;
+  sent_at: string | null;
+  closes_at: string;
+  closed_at: string | null;
+  created_at: string;
+};
+type RecipientRow = { poll_id: string; licencie_id: string; category: string | null; team_id: string | null; reachable: boolean };
+type ResponseRow = { poll_id: string; licencie_id: string; option_ids: string[] | null; text_answer: string | null; answered_at: string };
+type OptionRow = { id: string; poll_id: string; position: number; label: string };
+
+/** Audience validée : catégories nommées, « sans catégorie » à part, équipes. */
+interface Audience {
+  type: PollAudienceDto["type"];
+  categories: string[];
+  noCategory: boolean;
+  teamIds: string[];
+}
+
+interface Person {
+  id: string;
+  firstName: string;
+  lastName: string;
+  teamId: string | null;
+  category: string | null;
+  staff: boolean;
+}
+
+// ─── Lecture ─────────────────────────────────────────────────────────────────
+
+/** Lit toutes les pages (PostgREST plafonne une réponse à 1000 lignes). */
+async function fetchAll<T>(page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>, what: string): Promise<T[]> {
+  const out: T[] = [];
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const { data, error } = await page(from, from + PAGE_SIZE - 1);
+    if (error) throw new Error(`${what} illisibles : ${error.message}`);
+    const rows = data ?? [];
+    out.push(...rows);
+    if (rows.length < PAGE_SIZE) return out;
+  }
+}
+
+async function loadTeams(db: DbClient, clubId: string): Promise<Map<string, { name: string; category: string | null }>> {
+  const rows = await fetchAll((from, to) => db.from("teams").select("id, name, category, sexe").eq("club_id", clubId).order("id").range(from, to), "Équipes");
+  return new Map(rows.map((t) => [t.id, { name: formatTeamNameWithGender(t.name, t.sexe), category: t.category }]));
+}
+
+/** Licenciés actifs du club avec leur catégorie de sondage (colonnes listées une à une : aucune donnée personnelle de contact). */
+async function loadPeople(db: DbClient, clubId: string, teams: Map<string, { name: string; category: string | null }>): Promise<Person[]> {
+  const rows = await fetchAll(
+    (from, to) =>
+      db
+        .from("licencies")
+        .select("id, first_name, last_name, team_id, category_label, public_admin, public_coordinator, public_coach")
+        .eq("club_id", clubId)
+        .eq("active", true)
+        .order("id")
+        .range(from, to),
+    "Licenciés",
+  );
+  return rows.map((l) => ({
+    id: l.id,
+    firstName: l.first_name,
+    lastName: l.last_name,
+    teamId: l.team_id ?? null,
+    category: pollCategoryOf({ teamCategory: l.team_id ? (teams.get(l.team_id)?.category ?? null) : null, categoryLabel: l.category_label }),
+    staff: l.public_admin === true || l.public_coordinator === true || l.public_coach === true,
+  }));
+}
+
+async function reachableSet(db: DbClient, clubId: string): Promise<Set<string>> {
+  const { data, error } = await db.rpc("reachable_licencie_ids", { p_club_id: clubId, p_licencie_ids: null });
+  if (error) throw new Error(`Licenciés joignables illisibles : ${error.message}`);
+  return new Set((data ?? []) as string[]);
+}
+
+/** Catégories ayant au moins un licencié actif, dans l'ordre d'affichage ; « Sans catégorie » (`null`) en dernier. */
+export function categoriesOf(people: readonly Person[]): { category: string | null; label: string; count: number }[] {
+  const counts = new Map<string | null, number>();
+  for (const p of people) counts.set(p.category, (counts.get(p.category) ?? 0) + 1);
+  return [...counts.entries()].sort(([a], [b]) => compareCategories(a, b)).map(([category, count]) => ({ category, label: category ?? NO_CATEGORY_LABEL, count }));
+}
+
+export async function listCategories(ctx: PollCtx) {
+  const people = await loadPeople(ctx.db, ctx.clubId, await loadTeams(ctx.db, ctx.clubId));
+  return { categories: categoriesOf(people) };
+}
+
+// ─── Audience ────────────────────────────────────────────────────────────────
+
+function unknownCategory(value: string | null): never {
+  throw badRequest(`Catégorie inconnue : ${value ?? NO_CATEGORY_LABEL}.`, "UNKNOWN_CATEGORY");
+}
+
+/** Vérifie les catégories contre celles qui existent (licenciés actifs). `null` = « Sans catégorie ». */
+function checkedCategories(values: readonly (string | null)[], available: readonly { category: string | null }[]): { categories: string[]; noCategory: boolean } {
+  const known = new Set(available.map((c) => c.category));
+  const categories: string[] = [];
+  let noCategory = false;
+  for (const value of values) {
+    if (!known.has(value)) unknownCategory(value);
+    if (value === null) noCategory = true;
+    else if (!categories.includes(value)) categories.push(value);
+  }
+  return { categories, noCategory };
+}
+
+function validateAudience(raw: PollAudienceDto, people: readonly Person[], teams: Map<string, unknown>): Audience {
+  const categories = raw.categories ?? [];
+  const teamIds = [...new Set(raw.teamIds ?? [])];
+  if (raw.type === "all" || raw.type === "staff") {
+    if (categories.length > 0 || teamIds.length > 0) throw badRequest("Cette audience n'accepte ni catégorie ni équipe.", "AUDIENCE_INVALID");
+    return { type: raw.type, categories: [], noCategory: false, teamIds: [] };
+  }
+  if (raw.type === "categories") {
+    if (teamIds.length > 0) throw badRequest("Une audience par catégories n'accepte pas d'équipe.", "AUDIENCE_INVALID");
+    if (categories.length === 0) throw badRequest("Choisis au moins une catégorie.", "AUDIENCE_EMPTY");
+    return { type: "categories", ...checkedCategories(categories, categoriesOf(people)), teamIds: [] };
+  }
+  if (categories.length > 0) throw badRequest("Une audience par équipes n'accepte pas de catégorie.", "AUDIENCE_INVALID");
+  if (teamIds.length === 0) throw badRequest("Choisis au moins une équipe.", "AUDIENCE_EMPTY");
+  if (teamIds.some((id) => !teams.has(id))) throw badRequest("Équipe inconnue pour ce club.", "UNKNOWN_TEAM");
+  return { type: "teams", categories: [], noCategory: false, teamIds };
+}
+
+function audiencePeople(people: readonly Person[], audience: Audience): Person[] {
+  switch (audience.type) {
+    case "all":
+      return [...people];
+    case "staff":
+      return people.filter((p) => p.staff);
+    case "categories":
+      return people.filter((p) => (p.category === null ? audience.noCategory : audience.categories.includes(p.category)));
+    case "teams":
+      return people.filter((p) => p.teamId !== null && audience.teamIds.includes(p.teamId));
+  }
+}
+
+function audienceOfRow(row: PollRow): Audience {
+  return { type: row.audience_type, categories: row.audience_categories, noCategory: row.audience_no_category, teamIds: row.audience_team_ids };
+}
+
+/** Combien de personnes seraient visées, et combien peuvent voir le sondage. N'écrit rien. */
+export async function audiencePreview(ctx: PollCtx, raw: PollAudienceDto): Promise<PollAudiencePreviewDto> {
+  const teams = await loadTeams(ctx.db, ctx.clubId);
+  const people = await loadPeople(ctx.db, ctx.clubId, teams);
+  const targeted = audiencePeople(people, validateAudience(raw, people, teams));
+  const reachable = await reachableSet(ctx.db, ctx.clubId);
+  const reachableCount = targeted.filter((p) => reachable.has(p.id)).length;
+  return { targeted: targeted.length, reachable: reachableCount, unreachable: targeted.length - reachableCount };
+}
+
+// ─── Brouillons ──────────────────────────────────────────────────────────────
+
+function toDto(row: PollRow, options: readonly OptionRow[], now: Date): PollDto {
+  return {
+    id: row.id,
+    scope: row.scope,
+    question: row.question,
+    details: row.details,
+    answerType: row.answer_type,
+    options: options.filter((o) => o.poll_id === row.id).sort((a, b) => a.position - b.position).map((o) => ({ id: o.id, position: o.position, label: o.label })),
+    audience: { type: row.audience_type, categories: [...row.audience_categories, ...(row.audience_no_category ? [null] : [])], teamIds: row.audience_team_ids },
+    status: row.status,
+    resultsVisibility: row.results_visibility,
+    autoRemind: row.auto_remind,
+    open: isOpen(row, now),
+    closesAt: row.closes_at,
+    sentAt: row.sent_at,
+    closedAt: row.closed_at,
+    createdAt: row.created_at,
+    targeted: row.targeted_count,
+    reachable: row.reachable_count,
+  };
+}
+
+/** Ouvert : envoyé et pas encore arrivé à échéance. */
+export function isOpen(row: Pick<PollRow, "status" | "closes_at">, now: Date): boolean {
+  return row.status === "sent" && now.getTime() < Date.parse(row.closes_at);
+}
+
+function checkedOptions(answerType: PollRow["answer_type"], options: readonly string[]): string[] {
+  const labels = options.map((o) => o.trim());
+  if (answerType === "text") {
+    if (labels.length > 0) throw badRequest("Un sondage à réponse libre n'a pas de choix.", "POLL_OPTIONS_INVALID");
+    return [];
+  }
+  if (labels.length < POLL_MIN_OPTIONS || labels.length > POLL_MAX_OPTIONS) throw badRequest(`Propose entre ${POLL_MIN_OPTIONS} et ${POLL_MAX_OPTIONS} choix.`, "POLL_OPTIONS_INVALID");
+  if (new Set(labels.map((l) => l.toLocaleLowerCase("fr"))).size !== labels.length) throw badRequest("Chaque choix doit avoir un libellé différent.", "POLL_OPTIONS_INVALID");
+  return labels;
+}
+
+function checkedClosesAt(raw: string, now: Date): string {
+  const at = Date.parse(raw);
+  if (Number.isNaN(at) || at <= now.getTime()) throw badRequest("La date de fin du sondage doit être dans le futur.", "CLOSES_AT_PAST");
+  return new Date(at).toISOString();
+}
+
+async function loadPoll(ctx: PollCtx, pollId: string): Promise<PollRow> {
+  if (!UUID_PATTERN.test(pollId)) throw notFound("Sondage introuvable.");
+  const { data, error } = await ctx.db.from("club_polls").select("*").eq("id", pollId).eq("club_id", ctx.clubId).maybeSingle();
+  if (error) throw new Error(`Sondage illisible : ${error.message}`);
+  if (!data) throw notFound("Sondage introuvable.");
+  return data as PollRow;
+}
+
+async function loadOptions(ctx: PollCtx, pollId: string): Promise<OptionRow[]> {
+  const { data, error } = await ctx.db.from("club_poll_options").select("id, poll_id, position, label").eq("poll_id", pollId).eq("club_id", ctx.clubId).order("position");
+  if (error) throw new Error(`Choix illisibles : ${error.message}`);
+  return (data ?? []) as OptionRow[];
+}
+
+async function insertOptions(ctx: PollCtx, pollId: string, labels: readonly string[]): Promise<void> {
+  if (labels.length === 0) return;
+  const { error } = await ctx.db.from("club_poll_options").insert(labels.map((label, position) => ({ poll_id: pollId, club_id: ctx.clubId, position, label })));
+  if (error) throw new Error(`Enregistrement des choix échoué : ${error.message}`);
+}
+
+async function creatorLicencieId(ctx: PollCtx): Promise<string | null> {
+  const { data } = await ctx.db.from("club_memberships").select("licencie_id").eq("id", ctx.membershipId).maybeSingle();
+  return (data as { licencie_id: string | null } | null)?.licencie_id ?? null;
+}
+
+export async function getPoll(ctx: PollCtx, pollId: string, now: Date = new Date()): Promise<PollDto> {
+  const row = await loadPoll(ctx, pollId);
+  return toDto(row, await loadOptions(ctx, row.id), now);
+}
+
+export async function listPolls(ctx: PollCtx, now: Date = new Date()): Promise<{ polls: PollDto[] }> {
+  const rows = await fetchAll((from, to) => ctx.db.from("club_polls").select("*").eq("club_id", ctx.clubId).eq("scope", "club").order("created_at", { ascending: false }).range(from, to), "Sondages");
+  const options = await fetchAll((from, to) => ctx.db.from("club_poll_options").select("id, poll_id, position, label").eq("club_id", ctx.clubId).order("poll_id").order("position").range(from, to), "Choix");
+  return { polls: (rows as PollRow[]).map((row) => toDto(row, options, now)) };
+}
+
+export async function createDraft(ctx: PollCtx, dto: CreatePollDto, now: Date = new Date()): Promise<PollDto> {
+  const labels = checkedOptions(dto.answerType, dto.options ?? []);
+  const closesAt = checkedClosesAt(dto.closesAt, now);
+  const teams = await loadTeams(ctx.db, ctx.clubId);
+  const audience = validateAudience(dto.audience, await loadPeople(ctx.db, ctx.clubId, teams), teams);
+
+  const { data, error } = await ctx.db
+    .from("club_polls")
+    .insert({
+      club_id: ctx.clubId,
+      scope: "club",
+      question: dto.question,
+      details: dto.details || null,
+      answer_type: dto.answerType,
+      audience_type: audience.type,
+      audience_categories: audience.categories,
+      audience_no_category: audience.noCategory,
+      audience_team_ids: audience.teamIds,
+      closes_at: closesAt,
+      results_visibility: dto.resultsVisibility ?? "staff",
+      auto_remind: dto.autoRemind ?? true,
+      created_by: ctx.userId,
+      created_by_licencie_id: await creatorLicencieId(ctx),
+    })
+    .select("*")
+    .single();
+  if (error || !data) throw new Error(`Création du sondage échouée : ${error?.message}`);
+  try {
+    await insertOptions(ctx, data.id, labels);
+  } catch (e) {
+    await ctx.db.from("club_polls").delete().eq("id", data.id).eq("club_id", ctx.clubId);
+    throw e;
+  }
+  return getPoll(ctx, data.id, now);
+}
+
+export async function updateDraft(ctx: PollCtx, pollId: string, dto: UpdatePollDto, now: Date = new Date()): Promise<PollDto> {
+  const row = await loadPoll(ctx, pollId);
+  if (row.status !== "draft") throw conflict("Ce sondage est déjà envoyé : il ne peut plus être modifié.", "POLL_ALREADY_SENT");
+  const current = await loadOptions(ctx, row.id);
+
+  const answerType = dto.answerType ?? row.answer_type;
+  const labels = checkedOptions(answerType, dto.options ?? (dto.answerType && dto.answerType !== row.answer_type ? [] : current.map((o) => o.label)));
+  const patch: Database["public"]["Tables"]["club_polls"]["Update"] = { answer_type: answerType, updated_at: now.toISOString() };
+  if (dto.question !== undefined) patch.question = dto.question;
+  if (dto.details !== undefined) patch.details = dto.details || null;
+  if (dto.resultsVisibility !== undefined) patch.results_visibility = dto.resultsVisibility;
+  if (dto.autoRemind !== undefined) patch.auto_remind = dto.autoRemind;
+  if (dto.closesAt !== undefined) patch.closes_at = checkedClosesAt(dto.closesAt, now);
+  if (dto.audience !== undefined) {
+    const teams = await loadTeams(ctx.db, ctx.clubId);
+    const audience = validateAudience(dto.audience, await loadPeople(ctx.db, ctx.clubId, teams), teams);
+    Object.assign(patch, { audience_type: audience.type, audience_categories: audience.categories, audience_no_category: audience.noCategory, audience_team_ids: audience.teamIds });
+  }
+
+  const { data: updated, error } = await ctx.db.from("club_polls").update(patch).eq("id", row.id).eq("club_id", ctx.clubId).eq("status", "draft").select("id");
+  if (error) throw new Error(`Modification du sondage échouée : ${error.message}`);
+  if (!updated || updated.length === 0) throw conflict("Ce sondage est déjà envoyé : il ne peut plus être modifié.", "POLL_ALREADY_SENT");
+
+  if (dto.options !== undefined || answerType !== row.answer_type) {
+    await ctx.db.from("club_poll_options").delete().eq("poll_id", row.id).eq("club_id", ctx.clubId);
+    await insertOptions(ctx, row.id, labels);
+  }
+  return getPoll(ctx, row.id, now);
+}
+
+export async function deleteDraft(ctx: PollCtx, pollId: string): Promise<void> {
+  const row = await loadPoll(ctx, pollId);
+  if (row.status !== "draft") throw conflict("Ce sondage est déjà envoyé : il ne peut plus être supprimé.", "POLL_ALREADY_SENT");
+  const { error } = await ctx.db.from("club_polls").delete().eq("id", row.id).eq("club_id", ctx.clubId).eq("status", "draft");
+  if (error) throw new Error(`Suppression du sondage échouée : ${error.message}`);
+}
+
+// ─── Envoi et clôture ────────────────────────────────────────────────────────
+
+/** Texte de la notification : jamais la question (visible sur un écran verrouillé). */
+export const POLL_NEW_TITLE = "Sondage du club";
+export const POLL_NEW_BODY = "Le club te pose une question, réponds dans l'app.";
+
+/**
+ * Envoie un brouillon : fige les destinataires (licenciés actifs de l'audience,
+ * avec leur catégorie, leur équipe et « joignable »), passe le sondage en `sent`,
+ * puis prévient les seuls joignables.
+ */
+export async function sendPoll(ctx: PollCtx, pollId: string, now: Date = new Date()): Promise<PollDto> {
+  const row = await loadPoll(ctx, pollId);
+  if (row.status !== "draft") throw conflict("Ce sondage est déjà envoyé.", "POLL_ALREADY_SENT");
+  if (Date.parse(row.closes_at) <= now.getTime()) throw conflict("La date de fin est passée : modifie-la avant d'envoyer.", "POLL_CLOSES_AT_PAST");
+
+  const teams = await loadTeams(ctx.db, ctx.clubId);
+  const people = audiencePeople(await loadPeople(ctx.db, ctx.clubId, teams), audienceOfRow(row));
+  const reachable = await reachableSet(ctx.db, ctx.clubId);
+  const reachableIds = people.filter((p) => reachable.has(p.id)).map((p) => p.id);
+  if (reachableIds.length === 0) throw conflict("Personne ne peut voir ce sondage dans l'app : l'audience est vide.", "POLL_EMPTY_AUDIENCE");
+
+  // Réserve l'envoi d'abord : deux envois simultanés ne figent pas deux fois l'audience.
+  const { data: claimed, error: claimError } = await ctx.db
+    .from("club_polls")
+    .update({ status: "sent", sent_at: now.toISOString(), updated_at: now.toISOString(), targeted_count: people.length, reachable_count: reachableIds.length })
+    .eq("id", row.id)
+    .eq("club_id", ctx.clubId)
+    .eq("status", "draft")
+    .select("id");
+  if (claimError) throw new Error(`Envoi du sondage échoué : ${claimError.message}`);
+  if (!claimed || claimed.length === 0) throw conflict("Ce sondage est déjà envoyé.", "POLL_ALREADY_SENT");
+
+  try {
+    const recipients = people.map((p) => ({ poll_id: row.id, club_id: ctx.clubId, licencie_id: p.id, category: p.category, team_id: p.teamId, reachable: reachable.has(p.id) }));
+    for (let i = 0; i < recipients.length; i += INSERT_CHUNK) {
+      const { error } = await ctx.db.from("club_poll_recipients").insert(recipients.slice(i, i + INSERT_CHUNK));
+      if (error) throw new Error(`Enregistrement des destinataires échoué : ${error.message}`);
+    }
+  } catch (e) {
+    // Retour au brouillon : rien de figé à moitié.
+    await ctx.db.from("club_poll_recipients").delete().eq("poll_id", row.id).eq("club_id", ctx.clubId);
+    await ctx.db.from("club_polls").update({ status: "draft", sent_at: null, targeted_count: null, reachable_count: null }).eq("id", row.id).eq("club_id", ctx.clubId);
+    throw e;
+  }
+
+  await notify(ctx.db, {
+    clubId: ctx.clubId,
+    kind: "POLL_NEW",
+    dedupeKey: `poll:${row.id}:new`,
+    licencieIds: reachableIds,
+    title: POLL_NEW_TITLE,
+    body: POLL_NEW_BODY,
+    path: (slug) => paths.poll(slug, row.id),
+  });
+  return getPoll(ctx, row.id, now);
+}
+
+/** Clôture à la main : `sent` → `closed`. */
+export async function closePoll(ctx: PollCtx, pollId: string, now: Date = new Date()): Promise<PollDto> {
+  const row = await loadPoll(ctx, pollId);
+  if (row.status === "draft") throw conflict("Ce sondage n'est pas encore envoyé.", "POLL_NOT_SENT");
+  if (row.status === "closed") throw conflict("Ce sondage est déjà clos.", "POLL_ALREADY_CLOSED");
+  const { data, error } = await ctx.db.from("club_polls").update({ status: "closed", closed_at: now.toISOString(), updated_at: now.toISOString() }).eq("id", row.id).eq("club_id", ctx.clubId).eq("status", "sent").select("id");
+  if (error) throw new Error(`Clôture du sondage échouée : ${error.message}`);
+  if (!data || data.length === 0) throw conflict("Ce sondage est déjà clos.", "POLL_ALREADY_CLOSED");
+  return getPoll(ctx, row.id, now);
+}
+
+// ─── Résultats et destinataires ──────────────────────────────────────────────
+
+export interface RecipientFilter {
+  /** `no_response`, `answered`, `unreachable` ou `option:<id>`. */
+  status?: string;
+  /** Catégories voulues (`null` = Sans catégorie) ; absent = toutes. */
+  categories?: (string | null)[];
+  /** Recherche sur le prénom et le nom (accents et casse ignorés). */
+  q?: string;
+}
+
+interface Entry {
+  recipient: RecipientRow;
+  firstName: string;
+  lastName: string;
+  teamName: string | null;
+  response: ResponseRow | null;
+}
+
+const normalizeText = (value: string): string => value.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLocaleLowerCase("fr").trim();
+
+/** Destinataires figés, avec leur réponse (jointure faite ici : aucune liste d'identifiants dans l'URL). */
+async function loadEntries(ctx: PollCtx, pollId: string): Promise<Entry[]> {
+  const [recipients, responses, names, teams] = await Promise.all([
+    fetchAll((from, to) => ctx.db.from("club_poll_recipients").select("poll_id, licencie_id, category, team_id, reachable").eq("poll_id", pollId).eq("club_id", ctx.clubId).order("licencie_id").range(from, to), "Destinataires"),
+    fetchAll((from, to) => ctx.db.from("club_poll_responses").select("poll_id, licencie_id, option_ids, text_answer, answered_at").eq("poll_id", pollId).eq("club_id", ctx.clubId).order("licencie_id").range(from, to), "Réponses"),
+    fetchAll((from, to) => ctx.db.from("licencies").select("id, first_name, last_name").eq("club_id", ctx.clubId).order("id").range(from, to), "Licenciés"),
+    loadTeams(ctx.db, ctx.clubId),
+  ]);
+  const nameOf = new Map(names.map((l) => [l.id, l]));
+  const responseOf = new Map((responses as ResponseRow[]).map((r) => [r.licencie_id, r]));
+  return (recipients as RecipientRow[]).map((recipient) => ({
+    recipient,
+    firstName: nameOf.get(recipient.licencie_id)?.first_name ?? "",
+    lastName: nameOf.get(recipient.licencie_id)?.last_name ?? "",
+    teamName: recipient.team_id ? (teams.get(recipient.team_id)?.name ?? null) : null,
+    response: responseOf.get(recipient.licencie_id) ?? null,
+  }));
+}
+
+/** Catégories d'un filtre : celles des destinataires figés ou celles qui existent aujourd'hui, sinon 400 `UNKNOWN_CATEGORY`. */
+async function checkFilterCategories(ctx: PollCtx, entries: readonly Entry[], values: readonly (string | null)[] | undefined): Promise<Set<string | null> | null> {
+  if (!values) return null;
+  const known = new Set(entries.map((e) => e.recipient.category));
+  if (values.some((v) => !known.has(v))) {
+    for (const c of (await listCategories(ctx)).categories) known.add(c.category);
+  }
+  for (const value of values) if (!known.has(value)) unknownCategory(value);
+  return new Set(values);
+}
+
+function applyFilter(entries: readonly Entry[], categories: Set<string | null> | null, status: string | undefined, q: string | undefined, options: readonly OptionRow[]): Entry[] {
+  let optionId: string | null = null;
+  if (status !== undefined) {
+    if (status.startsWith("option:")) {
+      optionId = status.slice("option:".length);
+      if (!options.some((o) => o.id === optionId)) throw badRequest("Choix inconnu pour ce sondage.", "INVALID_STATUS");
+    } else if (!["no_response", "answered", "unreachable"].includes(status)) {
+      throw badRequest("status doit valoir no_response, answered, unreachable ou option:<id>.", "INVALID_STATUS");
+    }
+  }
+  const needle = q ? normalizeText(q) : "";
+  return entries.filter((e) => {
+    if (categories && !categories.has(e.recipient.category)) return false;
+    if (status === "no_response" && e.response) return false;
+    if (status === "answered" && !e.response) return false;
+    if (status === "unreachable" && e.recipient.reachable) return false;
+    if (optionId && !(e.response?.option_ids ?? []).includes(optionId)) return false;
+    if (needle && !normalizeText(`${e.firstName} ${e.lastName} ${e.lastName} ${e.firstName}`).includes(needle)) return false;
+    return true;
+  });
+}
+
+function countOptions(options: readonly OptionRow[], entries: readonly Entry[]): { id: string; label: string; count: number }[] {
+  return options.map((o) => ({ id: o.id, label: o.label, count: entries.filter((e) => (e.response?.option_ids ?? []).includes(o.id)).length }));
+}
+
+export async function pollResults(ctx: PollCtx, pollId: string, filter: { categories?: (string | null)[] } = {}, now: Date = new Date()): Promise<PollResultsDto> {
+  const row = await loadPoll(ctx, pollId);
+  if (row.status === "draft") throw conflict("Ce sondage n'est pas encore envoyé.", "POLL_NOT_SENT");
+  const options = row.answer_type === "text" ? [] : await loadOptions(ctx, row.id);
+  const all = await loadEntries(ctx, row.id);
+  const entries = applyFilter(all, await checkFilterCategories(ctx, all, filter.categories), undefined, undefined, options);
+
+  const reachable = entries.filter((e) => e.recipient.reachable).length;
+  const answered = entries.filter((e) => e.response).length;
+  const groups = new Map<string | null, Entry[]>();
+  for (const e of entries) groups.set(e.recipient.category, [...(groups.get(e.recipient.category) ?? []), e]);
+
+  return {
+    pollId: row.id,
+    answerType: row.answer_type,
+    status: row.status,
+    open: isOpen(row, now),
+    closesAt: row.closes_at,
+    totals: { targeted: entries.length, reachable, unreachable: entries.length - reachable, answered, noResponse: entries.length - answered },
+    options: countOptions(options, entries),
+    byCategory: [...groups.entries()]
+      .sort(([a], [b]) => compareCategories(a, b))
+      .map(([category, group]) => ({
+        category,
+        label: category ?? NO_CATEGORY_LABEL,
+        targeted: group.length,
+        reachable: group.filter((e) => e.recipient.reachable).length,
+        answered: group.filter((e) => e.response).length,
+        options: countOptions(options, group),
+      })),
+    // Les relances arrivent avec un lot ultérieur : rien d'envoyé pour l'instant.
+    reminders: { used: 0, max: POLL_MAX_REMINDERS, history: [] },
+  };
+}
+
+function toRecipientDto(entry: Entry, options: readonly OptionRow[]): PollRecipientDto {
+  const optionIds = entry.response?.option_ids ?? [];
+  return {
+    licencieId: entry.recipient.licencie_id,
+    firstName: entry.firstName,
+    lastName: entry.lastName,
+    category: entry.recipient.category,
+    team: entry.recipient.team_id && entry.teamName ? { id: entry.recipient.team_id, name: entry.teamName } : null,
+    reachable: entry.recipient.reachable,
+    response: entry.response ? { optionIds, optionLabels: optionIds.map((id) => options.find((o) => o.id === id)?.label).filter((l): l is string => Boolean(l)), text: entry.response.text_answer } : null,
+    answeredAt: entry.response?.answered_at ?? null,
+  };
+}
+
+const byName = (a: Entry, b: Entry): number => a.lastName.localeCompare(b.lastName, "fr") || a.firstName.localeCompare(b.firstName, "fr") || a.recipient.licencie_id.localeCompare(b.recipient.licencie_id);
+
+async function filteredEntries(ctx: PollCtx, pollId: string, filter: RecipientFilter): Promise<{ entries: Entry[]; options: OptionRow[] }> {
+  const row = await loadPoll(ctx, pollId);
+  if (row.status === "draft") throw conflict("Ce sondage n'est pas encore envoyé.", "POLL_NOT_SENT");
+  const options = row.answer_type === "text" ? [] : await loadOptions(ctx, row.id);
+  const all = await loadEntries(ctx, row.id);
+  const entries = applyFilter(all, await checkFilterCategories(ctx, all, filter.categories), filter.status, filter.q, options);
+  return { entries: entries.sort(byName), options };
+}
+
+/** Destinataires d'un sondage envoyé, paginés (curseur opaque). Jamais de coordonnées ni de numéro de licence. */
+export async function pollRecipients(ctx: PollCtx, pollId: string, filter: RecipientFilter & { cursor?: string; limit?: number } = {}): Promise<PollRecipientListDto> {
+  const offset = filter.cursor === undefined ? 0 : Number(filter.cursor);
+  if (!Number.isInteger(offset) || offset < 0) throw badRequest("Curseur invalide.", "INVALID_CURSOR");
+  const limit = Math.min(Math.max(filter.limit ?? 50, 1), 200);
+  const { entries, options } = await filteredEntries(ctx, pollId, filter);
+  const page = entries.slice(offset, offset + limit);
+  return { recipients: page.map((e) => toRecipientDto(e, options)), total: entries.length, nextCursor: offset + limit < entries.length ? String(offset + limit) : null };
+}
+
+// ─── Export CSV ──────────────────────────────────────────────────────────────
+
+const CSV_HEADER = ["Prénom", "Nom", "Catégorie", "Équipe", "Joignable", "Réponse", "Date de réponse"];
+
+/** RFC 4180 ; une cellule qui commence par `= + - @` reçoit une apostrophe (pas de formule à l'ouverture dans un tableur). */
+export function csvCell(value: string): string {
+  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+}
+
+/** Mêmes colonnes que la liste des destinataires, tous les destinataires qui correspondent au filtre. BOM UTF-8 en tête, fins de ligne CRLF. */
+export async function exportCsv(ctx: PollCtx, pollId: string, filter: RecipientFilter = {}): Promise<string> {
+  const { entries, options } = await filteredEntries(ctx, pollId, filter);
+  const lines = [CSV_HEADER, ...entries.map((e) => {
+    const dto = toRecipientDto(e, options);
+    const answer = dto.response ? (dto.response.text ?? dto.response.optionLabels.join(" | ")) : "";
+    return [dto.firstName, dto.lastName, dto.category ?? NO_CATEGORY_LABEL, dto.team?.name ?? "", dto.reachable ? "Oui" : "Non", answer, dto.answeredAt ?? ""];
+  })];
+  return `\uFEFF${lines.map((line) => line.map(csvCell).join(",")).join("\r\n")}\r\n`;
+}

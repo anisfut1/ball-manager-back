@@ -45,6 +45,8 @@ export function links(base: string) {
     /** Lien personnel historique (`?token=`), conservé pour la compatibilité des liens déjà envoyés. */
     personalLink: (slug: string, target: PersonalLinkTarget | string, token: string) => `${club(slug)}/${target}?token=${enc(token)}`,
     /** Espace club (compte) : reste sur le web, jamais capturé par l'app. */
+    /** Sondage du club (espace club, compte) : page web de réponse. */
+    poll: (slug: string, pollId: string) => `${root}/c/${enc(slug)}/sondages/${enc(pollId)}`,
     clubAdminPlayers: (slug: string) => `${root}/c/${enc(slug)}/joueurs`,
     accountWelcome: (params: URLSearchParams) => `${root}/bienvenue?${params.toString()}`,
     absolute: (path: string) => `${root}${path.startsWith("/") ? path : `/${path}`}`,

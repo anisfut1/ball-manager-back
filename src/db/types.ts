@@ -901,6 +901,121 @@ export interface Database {
         }
       >;
 
+      club_polls: Table<
+        {
+          id: string;
+          club_id: string;
+          scope: "club" | "team";
+          question: string;
+          details: string | null;
+          answer_type: "single" | "multiple" | "text";
+          audience_type: "all" | "categories" | "teams" | "staff";
+          audience_categories: string[];
+          audience_no_category: boolean;
+          audience_team_ids: string[];
+          status: "draft" | "sent" | "closed";
+          results_visibility: "staff" | "respondents";
+          auto_remind: boolean;
+          created_by: string | null;
+          created_by_licencie_id: string | null;
+          targeted_count: number | null;
+          reachable_count: number | null;
+          sent_at: string | null;
+          closes_at: string;
+          closed_at: string | null;
+          created_at: string;
+          updated_at: string;
+        },
+        {
+          id?: string;
+          club_id: string;
+          scope?: "club" | "team";
+          question: string;
+          details?: string | null;
+          answer_type: "single" | "multiple" | "text";
+          audience_type: "all" | "categories" | "teams" | "staff";
+          audience_categories?: string[];
+          audience_no_category?: boolean;
+          audience_team_ids?: string[];
+          status?: "draft" | "sent" | "closed";
+          results_visibility?: "staff" | "respondents";
+          auto_remind?: boolean;
+          created_by?: string | null;
+          created_by_licencie_id?: string | null;
+          targeted_count?: number | null;
+          reachable_count?: number | null;
+          sent_at?: string | null;
+          closes_at: string;
+          closed_at?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        }
+      >;
+
+      club_poll_options: Table<
+        { id: string; poll_id: string; club_id: string; position: number; label: string },
+        { id?: string; poll_id: string; club_id: string; position: number; label: string }
+      >;
+
+      club_poll_recipients: Table<
+        { poll_id: string; club_id: string; licencie_id: string; category: string | null; team_id: string | null; reachable: boolean; created_at: string },
+        { poll_id: string; club_id: string; licencie_id: string; category?: string | null; team_id?: string | null; reachable: boolean; created_at?: string }
+      >;
+
+      club_poll_responses: Table<
+        {
+          poll_id: string;
+          licencie_id: string;
+          club_id: string;
+          option_ids: string[] | null;
+          text_answer: string | null;
+          answered_by_user_id: string | null;
+          answered_via: "account" | "device";
+          answered_at: string;
+          updated_at: string;
+        },
+        {
+          poll_id: string;
+          licencie_id: string;
+          club_id: string;
+          option_ids?: string[] | null;
+          text_answer?: string | null;
+          answered_by_user_id?: string | null;
+          answered_via: "account" | "device";
+          answered_at?: string;
+          updated_at?: string;
+        }
+      >;
+
+      response_reminders: Table<
+        {
+          id: string;
+          club_id: string;
+          subject_type: "club_poll" | "match_availability" | "match_convocation" | "training";
+          subject_id: string;
+          team_id: string | null;
+          automatic: boolean;
+          sent_by_user_id: string | null;
+          sent_by_licencie_id: string | null;
+          licencie_ids: string[];
+          message: string | null;
+          created_at: string;
+        },
+        {
+          id?: string;
+          club_id: string;
+          subject_type: "club_poll" | "match_availability" | "match_convocation" | "training";
+          subject_id: string;
+          team_id?: string | null;
+          automatic?: boolean;
+          sent_by_user_id?: string | null;
+          sent_by_licencie_id?: string | null;
+          licencie_ids?: string[];
+          message?: string | null;
+          created_at?: string;
+        }
+      >;
+
       account_push_tokens: Table<
         {
           id: string;
@@ -1806,6 +1921,7 @@ export interface Database {
       delete_licencie_access: Fn<{ p_club_id: string; p_licencie_ids: string[] }, string[]>;
       account_push_targets: Fn<{ p_club_id: string; p_user_ids: string[] }, { token: string; environment: "development" | "production"; platform: "ios" | "android" }[]>;
       revoke_session_by_refresh_token: Fn<{ p_token: string }, boolean>;
+      reachable_licencie_ids: Fn<{ p_club_id: string; p_licencie_ids?: string[] | null }, string[]>;
     };
     Enums: {
       club_role: ClubRole;
