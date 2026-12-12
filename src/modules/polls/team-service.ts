@@ -103,9 +103,13 @@ export async function createTeamPoll(ctx: PollCore, caller: TeamPollCaller, dto:
     await insertOptions(ctx, data.id, labels);
     await freezeAndNotify(ctx, { id: data.id }, people, reachable, { title: TEAM_POLL_NEW_TITLE, body: TEAM_POLL_NEW_BODY }, now);
   } catch (e) {
-    // Pas de brouillon d'équipe orphelin : un échec ne laisse rien derrière lui.
-    await ctx.db.from("club_poll_options").delete().eq("poll_id", data.id).eq("club_id", ctx.clubId);
-    await ctx.db.from("club_polls").delete().eq("id", data.id).eq("club_id", ctx.clubId);
+    // Pas de brouillon d'équipe orphelin. Mais un sondage déjà envoyé (échec de la notification) garde ses
+    // destinataires figés : on ne le supprime pas, comme pour l'envoi admin.
+    const { data: current } = await ctx.db.from("club_polls").select("status").eq("id", data.id).eq("club_id", ctx.clubId).maybeSingle();
+    if ((current as { status: string } | null)?.status === "draft") {
+      await ctx.db.from("club_poll_options").delete().eq("poll_id", data.id).eq("club_id", ctx.clubId);
+      await ctx.db.from("club_polls").delete().eq("id", data.id).eq("club_id", ctx.clubId).eq("status", "draft");
+    }
     throw e;
   }
   return withTeams(await getPoll(ctx, data.id, now), teams);
@@ -155,7 +159,8 @@ export async function listTeamPolls(ctx: PollCore, caller: TeamPollCaller, now: 
       id: r.id,
       question: r.question,
       answerType: r.answer_type,
-      status: isOpen(r, now) ? ("open" as const) : ("closed" as const),
+      status: r.status as "sent" | "closed",
+      open: isOpen(r, now),
       closesAt: r.closes_at,
       closedAt: r.closed_at,
       sentAt: r.sent_at,

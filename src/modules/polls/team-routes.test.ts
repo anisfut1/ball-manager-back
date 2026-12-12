@@ -187,6 +187,14 @@ describe("POST /team-polls : créer et envoyer", () => {
     expect((await create(COACH15)).status).toBe(200);
   });
 
+  it("la notification échoue après l'envoi : le sondage envoyé et ses destinataires figés restent", async () => {
+    notifyMock.mockRejectedValueOnce(new Error("APNs indisponible"));
+    const res = await create(COACH15);
+    expect(res.status).toBe(500);
+    expect(state.clubPolls).toEqual([expect.objectContaining({ status: "sent", targeted_count: 2 })]);
+    expect(state.clubPollRecipients).toHaveLength(2);
+  });
+
   it("aucun joignable : 409 POLL_EMPTY_AUDIENCE, aucun sondage laissé derrière", async () => {
     const res = await create(ADMIN, { teamIds: [U11M] });
     expect(res.status).toBe(409);
@@ -263,8 +271,8 @@ describe("POST /team-polls/list", () => {
 
     const { polls } = await json<{ polls: Record<string, unknown>[] }>(await call("/list", { tokens: [tokenOf(COACH15)] }));
     expect(polls.map((p) => p.id)).toEqual([sooner, later, closedRecent]);
-    expect(polls[0]).toMatchObject({ status: "open", targeted: 2, reachable: 2, answered: 1, noResponse: 1, teams: [{ id: U15F, name: "U15 (F)" }], closesAt: inDays(2) });
-    expect(polls[2]).toMatchObject({ status: "closed" });
+    expect(polls[0]).toMatchObject({ status: "sent", open: true, targeted: 2, reachable: 2, answered: 1, noResponse: 1, teams: [{ id: U15F, name: "U15 (F)" }], closesAt: inDays(2) });
+    expect(polls[2]).toMatchObject({ status: "closed", open: false });
   });
 
   it("sentinelles : jamais d'e-mail, de téléphone ni de numéro de licence", async () => {
@@ -347,7 +355,7 @@ describe("POST /team-polls/:pollId/results, /recipients, /close", () => {
     const again = await call(`/${id}/close`, { tokens: [tokenOf(COACH15)] });
     expect([again.status, await errorOf(again)]).toEqual([409, "POLL_ALREADY_CLOSED"]);
     const { polls } = await json<{ polls: { id: string; status: string }[] }>(await call("/list", { tokens: [tokenOf(COACH15)] }));
-    expect(polls).toEqual([expect.objectContaining({ id, status: "closed" })]);
+    expect(polls).toEqual([expect.objectContaining({ id, status: "closed", open: false })]);
   });
 });
 

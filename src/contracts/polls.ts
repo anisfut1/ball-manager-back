@@ -270,8 +270,10 @@ export const TeamPollSummaryDtoSchema = z
     id: z.string().uuid(),
     question: z.string(),
     answerType: PollAnswerTypeSchema,
-    /** `open` : envoyé et pas échu ; `closed` : clos à la main ou échu. */
-    status: z.enum(["open", "closed"]),
+    /** Comme `PollDto` et `PollResultsDto` : `sent` ou `closed` (jamais `draft` ici). */
+    status: PollStatusSchema,
+    /** `sent` et pas encore échu. */
+    open: z.boolean(),
     closesAt: z.string(),
     closedAt: z.string().nullable(),
     sentAt: z.string().nullable(),
