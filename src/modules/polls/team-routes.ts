@@ -1,11 +1,11 @@
 import { Hono, type Context } from "hono";
 import type { DbClient } from "../../db/client.js";
-import { CreateTeamPollDtoSchema } from "../../contracts/polls.js";
+import { CreateTeamPollDtoSchema, TeamPollRecipientsRequestDtoSchema, TeamPollRequestDtoSchema, TeamPollResultsRequestDtoSchema } from "../../contracts/polls.js";
 import { resolvePublicClub, type PublicClub } from "../public/club-resolver.js";
 import { accountFromRequest, grantedLicencieIds } from "../public/credential.js";
 import { parse } from "../trainings/routes.js";
 import { mergedActor, peopleOf } from "../trainings/public-routes.js";
-import { createTeamPoll, type TeamPollCaller } from "./team-service.js";
+import { closeTeamPoll, createTeamPoll, listTeamPolls, teamPollRecipients, teamPollResults, type TeamPollCaller } from "./team-service.js";
 
 /**
  * `/v1/public/clubs/{clubSlug}/team-polls` — sondages d'équipe pour les coachs.
@@ -43,4 +43,28 @@ publicTeamPollsRouter.post("/", async (c) => {
   const body = await parse(CreateTeamPollDtoSchema, c);
   const { core, caller } = await callerOf(c, body.tokens);
   return c.json(await createTeamPoll(core, caller, body), 200, NO_STORE);
+});
+
+publicTeamPollsRouter.post("/list", async (c) => {
+  const body = await parse(TeamPollRequestDtoSchema, c);
+  const { core, caller } = await callerOf(c, body.tokens);
+  return c.json(await listTeamPolls(core, caller), 200, NO_STORE);
+});
+
+publicTeamPollsRouter.post("/:pollId/results", async (c) => {
+  const body = await parse(TeamPollResultsRequestDtoSchema, c);
+  const { core, caller } = await callerOf(c, body.tokens);
+  return c.json(await teamPollResults(core, caller, c.req.param("pollId"), { categories: body.categories }), 200, NO_STORE);
+});
+
+publicTeamPollsRouter.post("/:pollId/recipients", async (c) => {
+  const body = await parse(TeamPollRecipientsRequestDtoSchema, c);
+  const { core, caller } = await callerOf(c, body.tokens);
+  return c.json(await teamPollRecipients(core, caller, c.req.param("pollId"), { status: body.status, categories: body.categories, q: body.q, cursor: body.cursor }), 200, NO_STORE);
+});
+
+publicTeamPollsRouter.post("/:pollId/close", async (c) => {
+  const body = await parse(TeamPollRequestDtoSchema, c);
+  const { core, caller } = await callerOf(c, body.tokens);
+  return c.json(await closeTeamPoll(core, caller, c.req.param("pollId")), 200, NO_STORE);
 });

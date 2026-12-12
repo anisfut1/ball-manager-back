@@ -162,6 +162,10 @@ import {
   PollResultsDtoSchema,
   UpdatePollDtoSchema,
   CreateTeamPollDtoSchema,
+  TeamPollListDtoSchema,
+  TeamPollRecipientsRequestDtoSchema,
+  TeamPollRequestDtoSchema,
+  TeamPollResultsRequestDtoSchema,
 } from "./contracts/polls.js";
 import { CoachTaskHistoryDtoSchema, CoachTaskListDtoSchema, CoachTaskWeekDtoSchema, CreateCoachTaskDtoSchema, MyCoachChecklistDtoSchema, UpdateCoachTaskDtoSchema } from "./contracts/coach-tasks.js";
 import {
@@ -1604,6 +1608,12 @@ registry.registerPath({ method: "post", path: "/v1/public/clubs/{clubSlug}/team-
       409: jsonResponse("POLL_EMPTY_AUDIENCE (aucun joignable) ou TOO_MANY_OPEN_TEAM_POLLS (5 sondages d'équipe ouverts au plus par équipe)", ErrorEnvelopeSchema),
     },
   });
+  const pollParams = clubSlugParam.extend({ pollId: z.string().uuid() });
+  const notFoundPoll = { 404: jsonResponse("Sondage introuvable, d'un autre club, du club entier ou d'équipes que l'appelant ne gère pas toutes (POLL_NOT_FOUND, même réponse dans tous les cas)", ErrorEnvelopeSchema) };
+  registry.registerPath({ method: "post", path: `${base}/list`, request: { params: clubSlugParam, ...body(TeamPollRequestDtoSchema) }, responses: { 200: jsonResponse("Sondages d'équipe gérés : ouverts d'abord, puis clos depuis moins de 30 jours", TeamPollListDtoSchema), ...errorResponses, ...validationResponses } });
+  registry.registerPath({ method: "post", path: `${base}/{pollId}/results`, request: { params: pollParams, ...body(TeamPollResultsRequestDtoSchema) }, responses: { 200: jsonResponse("Résultats (même contrat que l'admin)", PollResultsDtoSchema), ...errorResponses, ...validationResponses, ...notFoundPoll } });
+  registry.registerPath({ method: "post", path: `${base}/{pollId}/recipients`, request: { params: pollParams, ...body(TeamPollRecipientsRequestDtoSchema) }, responses: { 200: jsonResponse("Destinataires, paginés (même contrat que l'admin ; ni e-mail, ni téléphone, ni licence)", PollRecipientListDtoSchema), ...errorResponses, ...validationResponses, ...notFoundPoll } });
+  registry.registerPath({ method: "post", path: `${base}/{pollId}/close`, request: { params: pollParams, ...body(TeamPollRequestDtoSchema) }, responses: { 200: jsonResponse("Sondage clos", PollDtoSchema), ...errorResponses, ...validationResponses, ...notFoundPoll, 409: jsonResponse("Déjà clos (POLL_ALREADY_CLOSED)", ErrorEnvelopeSchema) } });
 }
 
 export function generateOpenApiDocument() {

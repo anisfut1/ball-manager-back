@@ -211,3 +211,161 @@ describe("POST /team-polls : créer et envoyer", () => {
     expect(state.clubPolls).toEqual([]);
   });
 });
+
+// ─── Lecture, résultats, destinataires, clôture ──────────────────────────────
+
+const SENTINELS = ["fuite@example.test", "0600000000", "LIC-SENTINELLE"];
+const FOREIGN_ID = "99999999-9999-4999-8999-0000000000ff";
+
+/** Ligne brute (autre portée, autre club, brouillon) : ce que l'API coach ne sait pas créer. */
+function seedRow(extra: Record<string, unknown> = {}): string {
+  const id = `99999999-9999-4999-8999-${String(state.clubPolls.length + 100).padStart(12, "0")}`;
+  state.clubPolls.push({
+    id, club_id: CLUB_A.id, scope: "team", question: "Autre question ?", details: null, answer_type: "single", audience_type: "teams", audience_categories: [], audience_no_category: false, audience_team_ids: [U15F],
+    status: "sent", results_visibility: "staff", auto_remind: true, closes_at: inDays(5), sent_at: inDays(-1), closed_at: null, created_at: inDays(-1), updated_at: inDays(-1), targeted_count: 1, reachable_count: 1, ...extra,
+  });
+  state.clubPollRecipients.push({ poll_id: id, club_id: extra.club_id ?? CLUB_A.id, licencie_id: P1, category: "U15", team_id: U15F, reachable: true });
+  return id;
+}
+const pollIdOf = async (res: Response) => (await json<PollDto>(res)).id;
+const respond = (pollId: string, licencieId: string, optionIds: string[]) => state.clubPollResponses.push({ poll_id: pollId, club_id: CLUB_A.id, licencie_id: licencieId, option_ids: optionIds, text_answer: null, answered_by_user_id: null, answered_via: "device", answered_at: inDays(0), updated_at: inDays(0) });
+
+describe("POST /team-polls/list", () => {
+  it("ne montre que les sondages dont l'appelant gère toutes les équipes", async () => {
+    const mine = await pollIdOf(await create(COACH15));
+    const other = await pollIdOf(await create(COACH13, { teamIds: [U13M] }));
+    const both = await pollIdOf(await call("", { ...input(COACH_BOTH), teamIds: [U15F, U13M] }));
+    seedRow({ scope: "club", audience_type: "all", audience_team_ids: [] });
+    seedRow({ club_id: CLUB_B.id });
+    seedRow({ status: "draft" });
+
+    const ids = async (who: string) => (await json<{ polls: { id: string }[] }>(await call("/list", { tokens: [tokenOf(who)] }))).polls.map((p) => p.id).sort();
+    expect(await ids(COACH15)).toEqual([mine]);
+    expect(await ids(COACH13)).toEqual([other]);
+    expect(await ids(COACH_BOTH)).toEqual([mine, other, both].sort());
+    expect(await ids(P1)).toEqual([]);
+    expect((await json<{ polls: { id: string }[] }>(await call("/list", { tokens: [tokenOf(ADMIN)] }))).polls.map((p) => p.id)).toEqual(expect.arrayContaining([mine, other, both]));
+  });
+
+  it("effectifs, équipes, ouverts d'abord puis clos des 30 derniers jours", async () => {
+    const later = await pollIdOf(await create(COACH15, { closesAt: inDays(9) }));
+    const sooner = await pollIdOf(await create(COACH15, { closesAt: inDays(2) }));
+    const closedRecent = await pollIdOf(await create(COACH15));
+    const closedOld = await pollIdOf(await create(COACH15));
+    state.clubPolls.find((p) => p.id === closedRecent)!.status = "closed";
+    state.clubPolls.find((p) => p.id === closedRecent)!.closed_at = inDays(-3);
+    state.clubPolls.find((p) => p.id === closedOld)!.closes_at = inDays(-40);
+    respond(sooner, P1, [state.clubPollOptions.find((o) => o.poll_id === sooner)!.id as string]);
+
+    const { polls } = await json<{ polls: Record<string, unknown>[] }>(await call("/list", { tokens: [tokenOf(COACH15)] }));
+    expect(polls.map((p) => p.id)).toEqual([sooner, later, closedRecent]);
+    expect(polls[0]).toMatchObject({ status: "open", targeted: 2, reachable: 2, answered: 1, noResponse: 1, teams: [{ id: U15F, name: "U15 (F)" }], closesAt: inDays(2) });
+    expect(polls[2]).toMatchObject({ status: "closed" });
+  });
+
+  it("sentinelles : jamais d'e-mail, de téléphone ni de numéro de licence", async () => {
+    await create(COACH15);
+    const text = await (await call("/list", { tokens: [tokenOf(COACH15)] })).text();
+    for (const s of SENTINELS) expect(text).not.toContain(s);
+  });
+});
+
+describe("POST /team-polls/:pollId/results, /recipients, /close", () => {
+  it("résultats et destinataires pour le coach de l'équipe ; sans coordonnées", async () => {
+    const id = await pollIdOf(await create(COACH15));
+    const yes = state.clubPollOptions.find((o) => o.poll_id === id && o.label === "Oui")!.id as string;
+    respond(id, P1, [yes]);
+
+    const results = await call(`/${id}/results`, { tokens: [tokenOf(COACH15)] });
+    expect(results.status).toBe(200);
+    const body = await json<{ totals: Record<string, number>; options: { label: string; count: number }[]; byCategory: { category: string }[] }>(results);
+    expect(body.totals).toMatchObject({ targeted: 2, reachable: 2, answered: 1, noResponse: 1 });
+    expect(body.options).toEqual([expect.objectContaining({ label: "Oui", count: 1 }), expect.objectContaining({ label: "Non", count: 0 })]);
+    expect(body.byCategory.map((c) => c.category)).toEqual(["U15"]);
+
+    const pending = await call(`/${id}/recipients`, { tokens: [tokenOf(COACH15)], status: "no_response" });
+    expect(pending.status).toBe(200);
+    const list = await json<{ recipients: { licencieId: string; firstName: string }[]; total: number; nextCursor: string | null }>(pending);
+    expect(list).toMatchObject({ total: 1, nextCursor: null });
+    expect(list.recipients.map((r) => r.licencieId)).toEqual([P2]);
+
+    const answered = await call(`/${id}/recipients`, { tokens: [tokenOf(COACH15)], status: "answered", q: "joueur1" });
+    expect((await json<{ total: number }>(answered)).total).toBe(1);
+    expect((await call(`/${id}/recipients`, { tokens: [tokenOf(COACH15)], status: "nimporte" })).status).toBe(400);
+    expect((await call(`/${id}/results`, { tokens: [tokenOf(COACH15)], categories: ["Inconnue"] })).status).toBe(400);
+
+    for (const path of [`/${id}/results`, `/${id}/recipients`]) {
+      const text = await (await call(path, { tokens: [tokenOf(COACH15)] })).text();
+      for (const s of SENTINELS) expect(text).not.toContain(s);
+    }
+  });
+
+  it("404 identique : autre équipe, sondage du club, autre club, brouillon, équipes partiellement gérées, inconnu, identifiant invalide", async () => {
+    const otherTeam = await pollIdOf(await create(COACH13, { teamIds: [U13M] }));
+    const twoTeams = await pollIdOf(await call("", { ...input(COACH_BOTH), teamIds: [U15F, U13M] }));
+    const club = seedRow({ scope: "club", audience_type: "all", audience_team_ids: [] });
+    const foreignClub = seedRow({ club_id: CLUB_B.id });
+    const draft = seedRow({ status: "draft" });
+    const noTeam = seedRow({ audience_team_ids: [] });
+
+    const seen = new Set<string>();
+    for (const id of [otherTeam, twoTeams, club, foreignClub, draft, noTeam, FOREIGN_ID, "pas-un-uuid"]) {
+      for (const [path, extra] of [["results", {}], ["recipients", {}], ["close", {}]] as const) {
+        const res = await call(`/${id}/${path}`, { tokens: [tokenOf(COACH15)], ...extra });
+        expect([id, path, res.status]).toEqual([id, path, 404]);
+        const body = await res.json();
+        expect((body as { error: { code: string } }).error.code).toBe("POLL_NOT_FOUND");
+        seen.add(JSON.stringify(body));
+      }
+    }
+    expect(seen.size).toBe(1);
+  });
+
+  it("joueur, lien `request` ou lien inconnu : 404 sur un sondage qui existe", async () => {
+    const id = await pollIdOf(await create(COACH15));
+    expect((await call(`/${id}/results`, { tokens: [tokenOf(P1)] })).status).toBe(404);
+    expect((await call(`/${id}/results`, { tokens: [`as:${COACH15}`] }, asUser("req"))).status).toBe(404);
+    expect((await call(`/${id}/results`, { tokens: ["lien-inconnu-0123456789"] })).status).toBe(404);
+  });
+
+  it("un admin lit et clôture n'importe quel sondage d'équipe", async () => {
+    const id = await pollIdOf(await create(COACH13, { teamIds: [U13M] }));
+    expect((await call(`/${id}/results`, { tokens: [tokenOf(ADMIN)] })).status).toBe(200);
+    expect((await call(`/${id}/close`, { tokens: [tokenOf(ADMIN)] })).status).toBe(200);
+  });
+
+  it("clôture : le coach clôt, deuxième clôture 409, un autre coach 404", async () => {
+    const id = await pollIdOf(await create(COACH15));
+    expect((await call(`/${id}/close`, { tokens: [tokenOf(COACH13)] })).status).toBe(404);
+    const closed = await call(`/${id}/close`, { tokens: [tokenOf(COACH15)] });
+    expect(closed.status).toBe(200);
+    expect(await json<PollDto>(closed)).toMatchObject({ status: "closed", open: false, teams: [{ id: U15F }] });
+    const again = await call(`/${id}/close`, { tokens: [tokenOf(COACH15)] });
+    expect([again.status, await errorOf(again)]).toEqual([409, "POLL_ALREADY_CLOSED"]);
+    const { polls } = await json<{ polls: { id: string; status: string }[] }>(await call("/list", { tokens: [tokenOf(COACH15)] }));
+    expect(polls).toEqual([expect.objectContaining({ id, status: "closed" })]);
+  });
+});
+
+describe("côté joueur : accueil et réponse", () => {
+  it("un destinataire voit CLUB_POLL (scope team, teamName) et répond par la route du lot 2 ; le coach le voit", async () => {
+    const id = await pollIdOf(await create(COACH15));
+    const home = await app.request("/v1/public/clubs/club-a/team-life/action-center", { method: "POST", headers: { "content-type": "application/json", ...asUser("p1acct") }, body: JSON.stringify({ tokens: [`as:${P1}`] }) });
+    expect(home.status).toBe(200);
+    const actions = (await json<{ actions: { type: string; poll?: { id: string; scope: string; teamName: string | null }; people?: unknown[] }[] }>(home)).actions.filter((a) => a.type === "CLUB_POLL");
+    expect(actions).toHaveLength(1);
+    expect(actions[0]!.poll).toMatchObject({ id, scope: "team", teamName: "U15 (F)" });
+
+    const optionId = state.clubPollOptions.find((o) => o.poll_id === id && o.label === "Oui")!.id;
+    const answer = await app.request(`/v1/public/clubs/club-a/polls/${id}/respond`, { method: "POST", headers: { "content-type": "application/json", ...asUser("p1acct") }, body: JSON.stringify({ tokens: [`as:${P1}`], licencieId: P1, optionIds: [optionId] }) });
+    expect(answer.status).toBe(200);
+    const results = await json<{ totals: { answered: number; noResponse: number } }>(await call(`/${id}/results`, { tokens: [tokenOf(COACH15)] }));
+    expect(results.totals).toMatchObject({ answered: 1, noResponse: 1 });
+  });
+
+  it("le coach-joueur n'est pas destinataire : le sondage n'apparaît pas à son accueil", async () => {
+    await create(COACH15);
+    const home = await app.request("/v1/public/clubs/club-a/team-life/action-center", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ tokens: [tokenOf(COACH_PLAYER)] }) });
+    expect((await json<{ actions: { type: string }[] }>(home)).actions.filter((a) => a.type === "CLUB_POLL")).toEqual([]);
+  });
+});

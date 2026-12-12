@@ -1,7 +1,7 @@
 # Inventaire des routes de l'API
 
 > Fichier **généré** par `npm run docs:routes` (ops/docs/generate-routes-doc.ts) — ne pas modifier à la main.
-> 246 routes montées dans le code, 238 décrites dans le contrat OpenAPI (`/openapi.json`, `/docs`).
+> 250 routes montées dans le code, 242 décrites dans le contrat OpenAPI (`/openapi.json`, `/docs`).
 
 Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits vérifiés par club ; **Public** = sans compte ; **Public (lien perso si action)** = lecture libre, écriture avec le jeton du lien personnel ; **Secret cron** = `CRON_SECRET`.
 
@@ -465,6 +465,10 @@ Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits v
 | Méthode | Route | Accès | Description |
 |---|---|---|---|
 | POST | `/v1/public/clubs/:clubSlug/team-polls` | Public (lien perso si action) | Sondage d'équipe créé ET envoyé (destinataires figés : joueurs des équipes, hors coachs de l'équipe) |
+| POST | `/v1/public/clubs/:clubSlug/team-polls/:pollId/close` | Public (lien perso si action) | Sondage clos |
+| POST | `/v1/public/clubs/:clubSlug/team-polls/:pollId/recipients` | Public (lien perso si action) | Destinataires, paginés (même contrat que l'admin ; ni e-mail, ni téléphone, ni licence) |
+| POST | `/v1/public/clubs/:clubSlug/team-polls/:pollId/results` | Public (lien perso si action) | Résultats (même contrat que l'admin) |
+| POST | `/v1/public/clubs/:clubSlug/team-polls/list` | Public (lien perso si action) | Sondages d'équipe gérés : ouverts d'abord, puis clos depuis moins de 30 jours |
 
 ## Public — teams
 

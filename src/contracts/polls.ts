@@ -243,3 +243,46 @@ export const CreateTeamPollDtoSchema = CreatePollDtoSchema.omit({ audience: true
   .strict()
   .openapi("CreateTeamPollDto");
 export type CreateTeamPollDto = z.infer<typeof CreateTeamPollDtoSchema>;
+
+/** Corps de `POST …/team-polls/list` et `…/:pollId/close` : seulement les liens. */
+export const TeamPollRequestDtoSchema = z.object({ tokens: TeamPollTokensSchema }).strict().openapi("TeamPollRequestDto");
+
+const TeamPollCategoriesSchema = z.array(z.string().nullable()).optional().openapi({ description: "Catégories voulues ; `null` = Sans catégorie ; absent = toutes. Inconnue : 400 UNKNOWN_CATEGORY." });
+
+/** Corps de `POST …/team-polls/:pollId/results`. */
+export const TeamPollResultsRequestDtoSchema = z.object({ tokens: TeamPollTokensSchema, categories: TeamPollCategoriesSchema }).strict().openapi("TeamPollResultsRequestDto");
+
+/** Corps de `POST …/team-polls/:pollId/recipients` : mêmes filtres que l'admin, curseur opaque. */
+export const TeamPollRecipientsRequestDtoSchema = z
+  .object({
+    tokens: TeamPollTokensSchema,
+    status: z.string().optional().openapi({ description: "no_response, answered, unreachable ou option:<id>" }),
+    categories: TeamPollCategoriesSchema,
+    q: z.string().max(100).optional(),
+    cursor: z.string().max(20).optional(),
+  })
+  .strict()
+  .openapi("TeamPollRecipientsRequestDto");
+
+/** Une ligne de `POST …/team-polls/list`. Jamais de coordonnées ni de numéro de licence. */
+export const TeamPollSummaryDtoSchema = z
+  .object({
+    id: z.string().uuid(),
+    question: z.string(),
+    answerType: PollAnswerTypeSchema,
+    /** `open` : envoyé et pas échu ; `closed` : clos à la main ou échu. */
+    status: z.enum(["open", "closed"]),
+    closesAt: z.string(),
+    closedAt: z.string().nullable(),
+    sentAt: z.string().nullable(),
+    teams: z.array(PollTeamDtoSchema),
+    targeted: z.number().int(),
+    reachable: z.number().int(),
+    /** Toutes les réponses reçues. */
+    answered: z.number().int(),
+    /** Joignables sans réponse : ceux qu'une relance atteint. */
+    noResponse: z.number().int(),
+  })
+  .openapi("TeamPollSummaryDto");
+export const TeamPollListDtoSchema = z.object({ polls: z.array(TeamPollSummaryDtoSchema) }).openapi("TeamPollListDto");
+export type TeamPollListDto = z.infer<typeof TeamPollListDtoSchema>;

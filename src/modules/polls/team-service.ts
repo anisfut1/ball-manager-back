@@ -1,8 +1,9 @@
 import { badRequest, conflict, forbidden } from "../../api-error.js";
-import type { CreateTeamPollDto, PollDto } from "../../contracts/polls.js";
+import type { CreateTeamPollDto, PollDto, PollRecipientListDto, PollResultsDto, TeamPollListDto } from "../../contracts/polls.js";
 import { canManageTeam, type TrainingActor } from "../trainings/service.js";
 import { trainingRosters } from "../reminders/training.js";
-import { fetchAll, freezeAndNotify, insertOptions, isOpen, loadPeople, loadTeams, reachableSet, checkedClosesAt, checkedOptions, getPoll, type PollCore, type PollRow } from "./service.js";
+import { pollNotFound } from "./public-service.js";
+import { UUID_PATTERN, checkedClosesAt, checkedOptions, closePoll, fetchAll, freezeAndNotify, getPoll, insertOptions, isOpen, loadPeople, loadTeams, pollRecipients, pollResults, reachableSet, type PollCore, type PollRow, type RecipientFilter } from "./service.js";
 
 /**
  * Sondages d'équipe, côté coach (espace public, sans compte obligatoire).
@@ -112,4 +113,75 @@ export async function createTeamPoll(ctx: PollCore, caller: TeamPollCaller, dto:
 
 function withTeams(dto: PollDto, teams: Map<string, { name: string }>): PollDto {
   return { ...dto, teams: dto.audience.teamIds.map((id) => ({ id, name: teams.get(id)?.name ?? "Équipe" })) };
+}
+
+// ─── Lecture, résultats, clôture ─────────────────────────────────────────────
+
+/**
+ * Sondage d'équipe que l'appelant gère (TOUTES ses équipes). Inconnu, brouillon,
+ * `scope = 'club'`, autre club, équipe non gérée : la même 404 `POLL_NOT_FOUND`.
+ */
+export async function managedTeamPoll(ctx: PollCore, caller: TeamPollCaller, pollId: string): Promise<PollRow> {
+  if (!UUID_PATTERN.test(pollId)) throw pollNotFound();
+  const { data, error } = await ctx.db.from("club_polls").select("*").eq("id", pollId).eq("club_id", ctx.clubId).maybeSingle();
+  if (error) throw new Error(`Sondage illisible : ${error.message}`);
+  const row = data as PollRow | null;
+  if (!row || row.scope !== "team" || row.status === "draft" || !managesAll(caller.actor, row.audience_team_ids)) throw pollNotFound();
+  return row;
+}
+
+const RECENTLY_CLOSED_DAYS = 30;
+
+/** Sondages d'équipe gérés : ouverts d'abord (fin la plus proche en tête), puis clos depuis moins de 30 jours (le plus récent en tête). */
+export async function listTeamPolls(ctx: PollCore, caller: TeamPollCaller, now: Date = new Date()): Promise<TeamPollListDto> {
+  const rows = await fetchAll<PollRow>((from, to) => ctx.db.from("club_polls").select("*").eq("club_id", ctx.clubId).eq("scope", "team").neq("status", "draft").order("id").range(from, to), "Sondages d'équipe");
+  const endOf = (r: PollRow) => Date.parse(r.closed_at ?? r.closes_at);
+  const since = now.getTime() - RECENTLY_CLOSED_DAYS * 86_400_000;
+  const kept = rows.filter((r) => managesAll(caller.actor, r.audience_team_ids) && (isOpen(r, now) || endOf(r) >= since));
+  if (kept.length === 0) return { polls: [] };
+
+  const ids = kept.map((r) => r.id);
+  const [teams, recipients, responses] = await Promise.all([
+    loadTeams(ctx.db, ctx.clubId),
+    fetchAll<{ poll_id: string; licencie_id: string; reachable: boolean }>((from, to) => ctx.db.from("club_poll_recipients").select("poll_id, licencie_id, reachable").eq("club_id", ctx.clubId).in("poll_id", ids).order("poll_id").order("licencie_id").range(from, to), "Destinataires"),
+    fetchAll<{ poll_id: string; licencie_id: string }>((from, to) => ctx.db.from("club_poll_responses").select("poll_id, licencie_id").eq("club_id", ctx.clubId).in("poll_id", ids).order("poll_id").order("licencie_id").range(from, to), "Réponses"),
+  ]);
+  const answeredKeys = new Set(responses.map((r) => `${r.poll_id}:${r.licencie_id}`));
+
+  const summaries = kept.map((r) => ({
+    open: isOpen(r, now),
+    end: endOf(r),
+    dto: {
+      id: r.id,
+      question: r.question,
+      answerType: r.answer_type,
+      status: isOpen(r, now) ? ("open" as const) : ("closed" as const),
+      closesAt: r.closes_at,
+      closedAt: r.closed_at,
+      sentAt: r.sent_at,
+      teams: r.audience_team_ids.map((id) => ({ id, name: teams.get(id)?.name ?? "Équipe" })),
+      targeted: r.targeted_count ?? 0,
+      reachable: r.reachable_count ?? 0,
+      answered: responses.filter((x) => x.poll_id === r.id).length,
+      noResponse: recipients.filter((x) => x.poll_id === r.id && x.reachable && !answeredKeys.has(`${r.id}:${x.licencie_id}`)).length,
+    },
+  }));
+  const byClosing = (a: (typeof summaries)[number], b: (typeof summaries)[number]) => (a.open ? Date.parse(a.dto.closesAt) - Date.parse(b.dto.closesAt) : b.end - a.end);
+  return { polls: [...summaries.filter((s) => s.open).sort(byClosing), ...summaries.filter((s) => !s.open).sort(byClosing)].map((s) => s.dto) };
+}
+
+export async function teamPollResults(ctx: PollCore, caller: TeamPollCaller, pollId: string, filter: { categories?: (string | null)[] }, now: Date = new Date()): Promise<PollResultsDto> {
+  const row = await managedTeamPoll(ctx, caller, pollId);
+  return pollResults(ctx, row.id, filter, now);
+}
+
+export async function teamPollRecipients(ctx: PollCore, caller: TeamPollCaller, pollId: string, filter: RecipientFilter & { cursor?: string }): Promise<PollRecipientListDto> {
+  const row = await managedTeamPoll(ctx, caller, pollId);
+  return pollRecipients(ctx, row.id, filter);
+}
+
+export async function closeTeamPoll(ctx: PollCore, caller: TeamPollCaller, pollId: string, now: Date = new Date()): Promise<PollDto> {
+  const row = await managedTeamPoll(ctx, caller, pollId);
+  const closed = await closePoll(ctx, row.id, now);
+  return withTeams(closed, await loadTeams(ctx.db, ctx.clubId));
 }
