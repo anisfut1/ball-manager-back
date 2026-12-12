@@ -3,6 +3,7 @@ import type { ClubRole, Database } from "../../db/types.js";
 import { badRequest, conflict, notFound } from "../../api-error.js";
 import { paths } from "../../links/links.js";
 import { notify } from "../push/service.js";
+import { recordReminder, reminderDedupeKey, reminderRecipients, reminderStatus } from "../reminders/service.js";
 import { formatTeamNameWithGender } from "../../util/team-name.js";
 import type {
   CreatePollDto,
@@ -11,6 +12,8 @@ import type {
   PollDto,
   PollRecipientDto,
   PollRecipientListDto,
+  PollRemindDto,
+  PollRemindResultDto,
   PollResultsDto,
   UpdatePollDto,
 } from "../../contracts/polls.js";
@@ -38,7 +41,6 @@ export interface PollCtx {
 
 export const POLL_MIN_OPTIONS = 2;
 export const POLL_MAX_OPTIONS = 20;
-export const POLL_MAX_REMINDERS = 3;
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PAGE_SIZE = 1000;
@@ -437,7 +439,7 @@ export async function closePoll(ctx: PollCtx, pollId: string, now: Date = new Da
 // ─── Résultats et destinataires ──────────────────────────────────────────────
 
 export interface RecipientFilter {
-  /** `no_response`, `answered`, `unreachable` ou `option:<id>`. */
+  /** `no_response` (joignables sans réponse), `answered`, `unreachable` (non joignables sans réponse) ou `option:<id>`. */
   status?: string;
   /** Catégories voulues (`null` = Sans catégorie) ; absent = toutes. */
   categories?: (string | null)[];
@@ -498,13 +500,22 @@ function applyFilter(entries: readonly Entry[], categories: Set<string | null> |
   const needle = q ? normalizeText(q) : "";
   return entries.filter((e) => {
     if (categories && !categories.has(e.recipient.category)) return false;
-    if (status === "no_response" && e.response) return false;
+    // `no_response` = joignables sans réponse (ceux qu'on relance) ; `unreachable` = non joignables sans réponse.
+    if (status === "no_response" && (e.response || !e.recipient.reachable)) return false;
     if (status === "answered" && !e.response) return false;
-    if (status === "unreachable" && e.recipient.reachable) return false;
+    if (status === "unreachable" && (e.response || e.recipient.reachable)) return false;
     if (optionId && !(e.response?.option_ids ?? []).includes(optionId)) return false;
     if (needle && !normalizeText(`${e.firstName} ${e.lastName} ${e.lastName} ${e.firstName}`).includes(needle)) return false;
     return true;
   });
+}
+
+/** Sans réponse : les joignables (à relancer) d'un côté, les non joignables (rien à faire dans l'app) de l'autre. */
+function awaiting(entries: readonly Entry[]): { noResponse: number; unreachableNoResponse: number } {
+  return {
+    noResponse: entries.filter((e) => !e.response && e.recipient.reachable).length,
+    unreachableNoResponse: entries.filter((e) => !e.response && !e.recipient.reachable).length,
+  };
 }
 
 function countOptions(options: readonly OptionRow[], entries: readonly Entry[]): { id: string; label: string; count: number }[] {
@@ -519,7 +530,7 @@ export async function pollResults(ctx: PollCtx, pollId: string, filter: { catego
   const entries = applyFilter(all, await checkFilterCategories(ctx, all, filter.categories), undefined, undefined, options);
 
   const reachable = entries.filter((e) => e.recipient.reachable).length;
-  const answered = entries.filter((e) => e.response).length;
+  const answered = entries.filter((e) => e.response).length; // y compris un non joignable à l'envoi qui a répondu depuis
   const groups = new Map<string | null, Entry[]>();
   for (const e of entries) groups.set(e.recipient.category, [...(groups.get(e.recipient.category) ?? []), e]);
 
@@ -529,7 +540,7 @@ export async function pollResults(ctx: PollCtx, pollId: string, filter: { catego
     status: row.status,
     open: isOpen(row, now),
     closesAt: row.closes_at,
-    totals: { targeted: entries.length, reachable, unreachable: entries.length - reachable, answered, noResponse: entries.length - answered },
+    totals: { targeted: entries.length, reachable, unreachable: entries.length - reachable, answered, ...awaiting(entries) },
     options: countOptions(options, entries),
     byCategory: [...groups.entries()]
       .sort(([a], [b]) => compareCategories(a, b))
@@ -539,11 +550,65 @@ export async function pollResults(ctx: PollCtx, pollId: string, filter: { catego
         targeted: group.length,
         reachable: group.filter((e) => e.recipient.reachable).length,
         answered: group.filter((e) => e.response).length,
+        ...awaiting(group),
         options: countOptions(options, group),
       })),
-    // Les relances arrivent avec un lot ultérieur : rien d'envoyé pour l'instant.
-    reminders: { used: 0, max: POLL_MAX_REMINDERS, history: [] },
+    reminders: await pollReminders(ctx, row.id, all),
   };
+}
+
+const pollSubject = (ctx: PollCtx, pollId: string) => ({ clubId: ctx.clubId, subjectType: "club_poll" as const, subjectId: pollId });
+
+/** Historique des relances ; `answeredSince` = relancés qui ont répondu APRÈS la relance. */
+async function pollReminders(ctx: PollCtx, pollId: string, entries: readonly Entry[]): Promise<PollResultsDto["reminders"]> {
+  const subject = pollSubject(ctx, pollId);
+  const [status, recipients] = await Promise.all([reminderStatus(ctx.db, subject), reminderRecipients(ctx.db, subject)]);
+  const answeredAt = new Map(entries.filter((e) => e.response).map((e) => [e.recipient.licencie_id, Date.parse(e.response!.answered_at)]));
+  return {
+    ...status,
+    history: status.history.map((h) => ({
+      ...h,
+      recipients: h.count,
+      answeredSince: (recipients.get(h.id) ?? []).filter((id) => (answeredAt.get(id) ?? -Infinity) > Date.parse(h.at)).length,
+    })),
+  };
+}
+
+/** Texte de la relance : jamais la question ni le message du responsable (écran verrouillé). */
+export const POLL_REMINDER_TITLE = "Réponse attendue";
+export const POLL_REMINDER_BODY = "Le club attend ta réponse à un sondage.";
+
+/**
+ * Relance les destinataires JOIGNABLES qui n'ont pas répondu, éventuellement
+ * restreints à des catégories et/ou des licenciés. Un identifiant non éligible
+ * est ignoré ; s'il ne reste personne : 409 `NOTHING_TO_REMIND`.
+ */
+export async function remindPoll(ctx: PollCtx, pollId: string, dto: PollRemindDto, now: Date = new Date()): Promise<PollRemindResultDto> {
+  const row = await loadPoll(ctx, pollId);
+  if (row.status === "draft") throw conflict("Ce sondage n'est pas encore envoyé.", "POLL_NOT_SENT");
+  if (!isOpen(row, now)) throw conflict("Ce sondage est clos.", "POLL_CLOSED");
+
+  const all = await loadEntries(ctx, row.id);
+  const categories = await checkFilterCategories(ctx, all, dto.categories);
+  const wanted = dto.licencieIds ? new Set(dto.licencieIds) : null;
+  const targets = all
+    .filter((e) => e.recipient.reachable && !e.response)
+    .filter((e) => !categories || categories.has(e.recipient.category))
+    .filter((e) => !wanted || wanted.has(e.recipient.licencie_id))
+    .map((e) => e.recipient.licencie_id);
+  if (targets.length === 0) throw conflict("Personne à relancer : tous les joignables ont répondu.", "NOTHING_TO_REMIND");
+
+  const reminder = await recordReminder(ctx.db, { ...pollSubject(ctx, row.id), licencieIds: targets, sentByUserId: ctx.userId, sentByLicencieId: await creatorLicencieId(ctx), message: dto.message, now });
+  await notify(ctx.db, {
+    clubId: ctx.clubId,
+    kind: "POLL_REMINDER",
+    dedupeKey: reminderDedupeKey(reminder.id),
+    licencieIds: targets,
+    title: POLL_REMINDER_TITLE,
+    body: POLL_REMINDER_BODY,
+    path: (slug) => paths.poll(slug, row.id),
+  });
+  return { reminded: targets.length, reminders: await reminderStatus(ctx.db, pollSubject(ctx, row.id), now) };
 }
 
 function toRecipientDto(entry: Entry, options: readonly OptionRow[]): PollRecipientDto {

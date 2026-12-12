@@ -12,11 +12,12 @@ import {
   UpdateTrainingSeriesDtoSchema,
 } from "../../contracts/trainings.js";
 import { PutConvocationDraftDtoSchema, PutLaundryDtoSchema } from "../../contracts/convocations.js";
+import { RemindBodyDtoSchema } from "../../contracts/reminders.js";
 import { assignLaundry, laundrySuggestions, removeLaundry } from "../convocations/laundry.js";
 import { matchTeamLife, openAvailability, remindNoResponse, previewConvocation, saveDraft, sendConvocation } from "../convocations/service.js";
 import { actorFromAccount } from "./actor.js";
 import { teamOverview } from "./team-overview.js";
-import { createSeries, markAttendance, listOccurrences, listSeries, occurrenceDetail, planning, setOccurrenceStatus, stopSeries, updateOccurrence, updateSeries, type TrainingCtx } from "./service.js";
+import { createSeries, markAttendance, listOccurrences, listSeries, occurrenceDetail, planning, remindTraining, setOccurrenceStatus, stopSeries, updateOccurrence, updateSeries, type TrainingCtx } from "./service.js";
 
 /**
  * Entraînements — espace club (comptes connectés). Mêmes fonctions que
@@ -88,6 +89,12 @@ trainingsRouter.post("/trainings/:occurrenceId/cancel", ...guard, async (c) => {
 
 trainingsRouter.post("/trainings/:occurrenceId/restore", ...guard, async (c) => c.json(await setOccurrenceStatus(await ctxOf(c), param(c, "occurrenceId"), "scheduled", null)));
 
+/** Relance manuelle des joueurs sans réponse à une séance à venir (coach de l'équipe ou admin). */
+trainingsRouter.post("/trainings/:occurrenceId/remind", ...guard, async (c) => {
+  const ctx = await ctxOf(c);
+  return c.json(await remindTraining(ctx, param(c, "occurrenceId"), (await parse(RemindBodyDtoSchema, c)).message));
+});
+
 /** Planning du club : matchs FFBB + entraînements (toutes les équipes, ou une seule). */
 trainingsRouter.get("/planning", ...guard, async (c) => {
   const ctx = await ctxOf(c);
@@ -102,7 +109,10 @@ trainingsRouter.get("/planning", ...guard, async (c) => {
 
 trainingsRouter.get("/matches/:matchId", ...guard, async (c) => c.json(await matchTeamLife(await ctxOf(c), param(c, "matchId"))));
 trainingsRouter.post("/matches/:matchId/availability/open", ...guard, async (c) => c.json(await openAvailability(await ctxOf(c), param(c, "matchId"))));
-trainingsRouter.post("/matches/:matchId/remind", ...guard, async (c) => c.json(await remindNoResponse(await ctxOf(c), param(c, "matchId"))));
+trainingsRouter.post("/matches/:matchId/remind", ...guard, async (c) => {
+  const ctx = await ctxOf(c);
+  return c.json(await remindNoResponse(ctx, param(c, "matchId"), (await parse(RemindBodyDtoSchema, c)).message));
+});
 trainingsRouter.put("/matches/:matchId/convocation/draft", ...guard, async (c) => {
   const body = await parse(PutConvocationDraftDtoSchema, c);
   return c.json(await saveDraft(await ctxOf(c), param(c, "matchId"), body));

@@ -1,4 +1,5 @@
 import { z } from "./zod.js";
+import { ReminderStatusDtoSchema } from "./reminders.js";
 import { ClubPollActionSchema } from "./polls.js";
 import { CoachMatchActionSchema, ConvocationResponseActionSchema, LaundryDutyActionSchema, MatchAvailabilityActionSchema } from "./convocations.js";
 
@@ -120,6 +121,9 @@ export const UpdateTrainingOccurrenceDtoSchema = z
 export const CancelTrainingOccurrenceDtoSchema = z.object({ reason: z.string().trim().max(200).nullable().optional() }).openapi("CancelTrainingOccurrenceDto");
 
 export const PutTrainingAttendanceDtoSchema = z.object({ status: TrainingAttendanceValueSchema }).openapi("PutTrainingAttendanceDto");
+
+export const TrainingRemindResultDtoSchema = z.object({ reminded: z.number().int(), reminders: ReminderStatusDtoSchema }).openapi("TrainingRemindResultDto");
+export type TrainingRemindResultDto = z.infer<typeof TrainingRemindResultDtoSchema>;
 
 export const PutTrainingResponseDtoSchema = z.object({ response: TrainingResponseValueSchema }).openapi("PutTrainingResponseDto");
 

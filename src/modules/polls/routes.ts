@@ -4,8 +4,8 @@ import { forbidden } from "../../api-error.js";
 import { requireAuth, requireClubMembership } from "../../auth/middleware.js";
 import { createServiceSupabaseClient } from "../../db/client.js";
 import { parse } from "../trainings/routes.js";
-import { CreatePollDtoSchema, PollAudiencePreviewRequestDtoSchema, UpdatePollDtoSchema } from "../../contracts/polls.js";
-import { audiencePreview, closePoll, createDraft, deleteDraft, exportCsv, getPoll, listCategories, listPolls, pollRecipients, pollResults, sendPoll, updateDraft, type PollCtx } from "./service.js";
+import { CreatePollDtoSchema, PollAudiencePreviewRequestDtoSchema, PollRemindDtoSchema, UpdatePollDtoSchema } from "../../contracts/polls.js";
+import { audiencePreview, closePoll, createDraft, deleteDraft, exportCsv, getPoll, listCategories, listPolls, pollRecipients, pollResults, remindPoll, sendPoll, updateDraft, type PollCtx } from "./service.js";
 
 /**
  * `/v1/clubs/{clubId}/polls` — sondages du club (espace admin).
@@ -66,6 +66,10 @@ pollsAdminRouter.delete("/:pollId", async (c) => {
 });
 pollsAdminRouter.post("/:pollId/send", async (c) => c.json(await sendPoll(managerCtx(c), c.req.param("pollId")), 200, NO_STORE));
 pollsAdminRouter.post("/:pollId/close", async (c) => c.json(await closePoll(managerCtx(c), c.req.param("pollId")), 200, NO_STORE));
+pollsAdminRouter.post("/:pollId/remind", async (c) => {
+  const ctx = managerCtx(c);
+  return c.json(await remindPoll(ctx, c.req.param("pollId"), await parse(PollRemindDtoSchema, c)), 200, NO_STORE);
+});
 pollsAdminRouter.get("/:pollId/results", async (c) => c.json(await pollResults(managerCtx(c), c.req.param("pollId"), { categories: categoriesQuery(c) }), 200, NO_STORE));
 pollsAdminRouter.get("/:pollId/recipients", async (c) => {
   const limit = c.req.query("limit") ? Number(c.req.query("limit")) : undefined;

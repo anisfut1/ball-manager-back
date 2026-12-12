@@ -1,4 +1,5 @@
 import { z } from "./zod.js";
+import { ReminderHistoryEntryDtoSchema, ReminderMessageSchema, ReminderStatusDtoSchema } from "./reminders.js";
 
 /** Sondages du club (espace admin) : voir src/modules/polls/. */
 
@@ -90,7 +91,17 @@ export const PollResultsDtoSchema = z
     open: z.boolean(),
     closesAt: z.string(),
     /** Calculés sur les catégories demandées (toutes si `categories` est absent). */
-    totals: z.object({ targeted: z.number().int(), reachable: z.number().int(), unreachable: z.number().int(), answered: z.number().int(), noResponse: z.number().int() }),
+    totals: z.object({
+      targeted: z.number().int(),
+      reachable: z.number().int(),
+      unreachable: z.number().int(),
+      /** Toutes les réponses, y compris celles d'un licencié non joignable à l'envoi. */
+      answered: z.number().int(),
+      /** Joignables sans réponse : ceux qu'une relance atteint. */
+      noResponse: z.number().int(),
+      /** Non joignables sans réponse. */
+      unreachableNoResponse: z.number().int(),
+    }),
     /** Décompte par choix ; vide pour un sondage à texte libre. */
     options: z.array(PollOptionCountDtoSchema),
     byCategory: z.array(
@@ -100,13 +111,37 @@ export const PollResultsDtoSchema = z
         targeted: z.number().int(),
         reachable: z.number().int(),
         answered: z.number().int(),
+        noResponse: z.number().int(),
+        unreachableNoResponse: z.number().int(),
         options: z.array(PollOptionCountDtoSchema),
       }),
     ),
-    reminders: z.object({ used: z.number().int(), max: z.number().int(), history: z.array(z.object({ at: z.string(), recipients: z.number().int() })) }),
+    reminders: ReminderStatusDtoSchema.extend({
+      history: z.array(
+        ReminderHistoryEntryDtoSchema.extend({
+          /** Même valeur que `count` (nom d'origine, conservé). */
+          recipients: z.number().int(),
+          /** Parmi les personnes relancées, celles qui ont répondu après cette relance. */
+          answeredSince: z.number().int(),
+        }),
+      ),
+    }),
   })
   .openapi("PollResultsDto");
 export type PollResultsDto = z.infer<typeof PollResultsDtoSchema>;
+
+/** Corps de `POST …/polls/:pollId/remind` : tout est facultatif (sans filtre, on relance tous les joignables sans réponse). */
+export const PollRemindDtoSchema = z
+  .object({
+    categories: z.array(z.string().nullable()).optional().openapi({ description: "Catégories visées ; `null` = Sans catégorie (même sens que `_none` dans les filtres)." }),
+    licencieIds: z.array(z.string().uuid()).max(5000).optional().openapi({ description: "Restreint aux licenciés donnés ; un identifiant non éligible est ignoré." }),
+    message: ReminderMessageSchema,
+  })
+  .openapi("PollRemindDto");
+export type PollRemindDto = z.infer<typeof PollRemindDtoSchema>;
+
+export const PollRemindResultDtoSchema = z.object({ reminded: z.number().int(), reminders: ReminderStatusDtoSchema }).openapi("PollRemindResultDto");
+export type PollRemindResultDto = z.infer<typeof PollRemindResultDtoSchema>;
 
 export const PollRecipientDtoSchema = z
   .object({

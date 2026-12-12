@@ -136,6 +136,7 @@ import {
   PutTrainingResponseDtoSchema,
   TrainingOccurrenceDetailDtoSchema,
   TrainingOccurrenceDtoSchema,
+  TrainingRemindResultDtoSchema,
   TrainingOccurrenceListDtoSchema,
   PutTrainingAttendanceDtoSchema,
   TeamOverviewDtoSchema,
@@ -144,6 +145,7 @@ import {
   UpdateTrainingOccurrenceDtoSchema,
   UpdateTrainingSeriesDtoSchema,
 } from "./contracts/trainings.js";
+import { RemindBodyDtoSchema } from "./contracts/reminders.js";
 import {
   CreatePollDtoSchema,
   PollAudiencePreviewDtoSchema,
@@ -154,6 +156,8 @@ import {
   PollPublicDetailDtoSchema,
   PollPublicRequestDtoSchema,
   PollRecipientListDtoSchema,
+  PollRemindDtoSchema,
+  PollRemindResultDtoSchema,
   PollRespondDtoSchema,
   PollResultsDtoSchema,
   UpdatePollDtoSchema,
@@ -1371,6 +1375,17 @@ for (const space of ["club", "public"] as const) {
   registry.registerPath({ method: "get", path: `${base}/trainings/{occurrenceId}`, security, request: { params: P(occurrenceParams, pubOccurrenceParams), ...auth }, responses: { 200: jsonResponse("Séance + réponses nominatives (coach / admin)", TrainingOccurrenceDetailDtoSchema), ...errorResponses } });
   registry.registerPath({ method: "patch", path: `${base}/trainings/{occurrenceId}`, security, request: { params: P(occurrenceParams, pubOccurrenceParams), ...auth, body: jsonBody(UpdateTrainingOccurrenceDtoSchema) }, responses: { 200: jsonResponse("Séance modifiée (cette séance uniquement)", TrainingOccurrenceDtoSchema), ...errorResponses, ...validationResponses } });
   registry.registerPath({ method: "post", path: `${base}/trainings/{occurrenceId}/cancel`, security, request: { params: P(occurrenceParams, pubOccurrenceParams), ...auth, body: jsonBody(CancelTrainingOccurrenceDtoSchema) }, responses: { 200: jsonResponse("Séance annulée (reste visible)", TrainingOccurrenceDtoSchema), ...errorResponses } });
+  registry.registerPath({
+    method: "post",
+    path: `${base}/trainings/{occurrenceId}/remind`,
+    security,
+    request: { params: P(occurrenceParams, pubOccurrenceParams), ...auth, body: jsonBody(RemindBodyDtoSchema) },
+    responses: {
+      200: jsonResponse("Joueurs sans réponse relancés ; historique à jour", TrainingRemindResultDtoSchema),
+      ...errorResponses,
+      409: jsonResponse("TRAINING_CLOSED (annulée ou passée), NOTHING_TO_REMIND, REMIND_TOO_SOON (`error.details.nextAllowedAt`) ou REMIND_LIMIT_REACHED", ErrorEnvelopeSchema),
+    },
+  });
   registry.registerPath({ method: "post", path: `${base}/trainings/{occurrenceId}/restore`, security, request: { params: P(occurrenceParams, pubOccurrenceParams), ...auth }, responses: { 200: jsonResponse("Séance rétablie", TrainingOccurrenceDtoSchema), ...errorResponses } });
   registry.registerPath({ method: "put", path: `${base}/trainings/{occurrenceId}/attendance/{licencieId}`, security, request: { params: (space === "club" ? occurrenceParams : pubOccurrenceParams).extend({ licencieId: z.string().uuid() }), ...auth, body: jsonBody(PutTrainingAttendanceDtoSchema) }, responses: { 200: jsonResponse("Présence réelle relevée (présent / retard / absent)", z.object({ occurrenceId: z.string(), licencieId: z.string(), status: z.string() })), ...errorResponses, ...validationResponses } });
 }
@@ -1385,7 +1400,7 @@ for (const space of ["club", "public"] as const) {
   const params = space === "club" ? tlMatchParams : pubTlMatchParams;
   registry.registerPath({ method: "get", path: `${base}/matches/{matchId}`, security, request: { params, ...auth }, responses: { 200: jsonResponse("Disponibilités et convocation du match (coach / admin)", MatchTeamLifeDtoSchema), ...errorResponses } });
   registry.registerPath({ method: "post", path: `${base}/matches/{matchId}/availability/open`, security, request: { params, ...auth }, responses: { 200: jsonResponse("Disponibilités demandées (aucune convocation créée)", MatchTeamLifeDtoSchema), ...errorResponses, ...validationResponses } });
-  registry.registerPath({ method: "post", path: `${base}/matches/{matchId}/remind`, security, request: { params, ...auth }, responses: { 200: jsonResponse("Relance des sans réponse (affichée sur la Home des familles concernées)", MatchTeamLifeDtoSchema), ...errorResponses } });
+  registry.registerPath({ method: "post", path: `${base}/matches/{matchId}/remind`, security, request: { params, ...auth, body: { content: { "application/json": { schema: RemindBodyDtoSchema } } } }, responses: { 200: jsonResponse("Relance des sans réponse (affichée sur la Home des familles concernées) ; `availability.reminders` / `convocation.reminders` portent l'historique", MatchTeamLifeDtoSchema), ...errorResponses, 409: jsonResponse("NOTHING_TO_REMIND, MATCH_CLOSED, REMIND_TOO_SOON (`error.details.nextAllowedAt`) ou REMIND_LIMIT_REACHED", ErrorEnvelopeSchema) } });
   registry.registerPath({ method: "put", path: `${base}/matches/{matchId}/convocation/draft`, security, request: { params, ...auth, body: jsonBody(PutConvocationDraftDtoSchema) }, responses: { 200: jsonResponse("Brouillon enregistré (jamais visible des familles)", MatchTeamLifeDtoSchema), ...errorResponses, ...validationResponses } });
   registry.registerPath({ method: "post", path: `${base}/matches/{matchId}/convocation/preview`, security, request: { params, ...auth }, responses: { 200: jsonResponse("Aperçu : ce que recevront un parent et un joueur", ConvocationPreviewDtoSchema), ...errorResponses } });
   registry.registerPath({ method: "post", path: `${base}/matches/{matchId}/convocation/send`, security, request: { params, ...auth }, responses: { 200: jsonResponse("Convocation envoyée (ou mise à jour envoyée)", MatchTeamLifeDtoSchema), ...errorResponses, ...validationResponses } });
@@ -1516,6 +1531,19 @@ registry.registerPath({ method: "post", path: "/v1/public/clubs/{clubSlug}/team-
   registry.registerPath({ method: "delete", path: `${base}/{pollId}`, security: bearerAuth, request: { params: pollParams }, responses: { 204: { description: "Brouillon supprimé" }, ...errorResponses, ...manager, ...validationResponses } });
   registry.registerPath({ method: "post", path: `${base}/{pollId}/send`, security: bearerAuth, request: { params: pollParams }, responses: { 200: jsonResponse("Sondage envoyé, destinataires figés", PollDtoSchema), ...errorResponses, ...manager, ...validationResponses } });
   registry.registerPath({ method: "post", path: `${base}/{pollId}/close`, security: bearerAuth, request: { params: pollParams }, responses: { 200: jsonResponse("Sondage clos", PollDtoSchema), ...errorResponses, ...manager, ...validationResponses } });
+  registry.registerPath({
+    method: "post",
+    path: `${base}/{pollId}/remind`,
+    security: bearerAuth,
+    request: { params: pollParams, ...body(PollRemindDtoSchema) },
+    responses: {
+      200: jsonResponse("Joignables sans réponse relancés ; historique à jour", PollRemindResultDtoSchema),
+      ...errorResponses,
+      ...manager,
+      ...validationResponses,
+      409: jsonResponse("POLL_NOT_SENT, POLL_CLOSED, NOTHING_TO_REMIND, REMIND_TOO_SOON (`error.details.nextAllowedAt`) ou REMIND_LIMIT_REACHED", ErrorEnvelopeSchema),
+    },
+  });
   registry.registerPath({ method: "get", path: `${base}/{pollId}/results`, security: bearerAuth, request: { params: pollParams, query: z.object({ categories: categoriesParam }) }, responses: { 200: jsonResponse("Résultats", PollResultsDtoSchema), ...errorResponses, ...manager, ...validationResponses } });
   registry.registerPath({
     method: "get",

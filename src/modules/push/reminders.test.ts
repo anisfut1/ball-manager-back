@@ -79,6 +79,17 @@ describe("rappels d'entraînement", () => {
     expect(byKey("training-response:o1")).toHaveLength(1);
     expect(byKey("training-reminder:")).toHaveLength(0); // trop tôt pour le rappel du jour
   });
+  it("un coach-joueur de l'équipe, sans réponse, ne reçoit pas le rappel de réponse (ni le rappel du jour, qui garde l'effectif complet)", async () => {
+    const COACH_PLAYER = "44444444-4444-4444-8444-000000000011";
+    state.licencies.push(lic(COACH_PLAYER, "Coralie", { public_coach: true, coached_team_ids: [U15] }));
+    state.trainingOccurrences = [{ id: "o1", club_id: CLUB.id, team_id: U15, starts_at: "2026-12-05T09:00:00Z", status: "scheduled" }];
+    await runReminders(db());
+    expect([...byKey("training-response:o1")[0]!.licencie_ids].sort()).toEqual([LINA, HUGO, EMMA].sort());
+    // Rappel du jour (« training-reminder ») : fenêtre et effectif inchangés.
+    state.trainingOccurrences = [{ id: "o2", club_id: CLUB.id, team_id: U15, starts_at: "2026-12-04T13:30:00Z", status: "scheduled" }];
+    await runReminders(db(), { now: new Date(NOW.getTime() + 1000) });
+    expect(byKey("training-reminder:o2")[0]!.licencie_ids).toContain(COACH_PLAYER);
+  });
   it("le jour même, 3 h avant : toute l'équipe sauf ceux qui ont dit absent", async () => {
     state.trainingOccurrences = [{ id: "o2", club_id: CLUB.id, team_id: U15, starts_at: "2026-12-04T13:30:00Z", status: "scheduled" }];
     state.trainingResponses = [{ id: "r1", club_id: CLUB.id, occurrence_id: "o2", licencie_id: HUGO, response: "ABSENT" }];
@@ -170,5 +181,167 @@ describe("déclencheurs sur action", () => {
       ["CONVOCATION_DECLINED", [COACH]],
     ]);
     for (const n of outbox()) expect(`${n.title} ${n.body}`).not.toMatch(/Lina|Hugo|Emma|MARTIN/);
+  });
+});
+
+describe("rappels automatiques : historique et limites partagés avec les relances manuelles", () => {
+  const H = 3_600_000;
+  const ago = (hours: number) => new Date(NOW.getTime() - hours * H).toISOString();
+  const later = (hours: number) => new Date(NOW.getTime() + hours * H).toISOString();
+  const POLL = "aaaaaaaa-1111-4111-8111-000000000001";
+  const OCC = "bbbbbbbb-1111-4111-8111-000000000001";
+  const CONV = "cccccccc-1111-4111-8111-000000000001";
+  const rows = () => state.responseReminders as { id: string; subject_type: string; subject_id: string; automatic: boolean; licencie_ids: string[]; message: string | null; created_at: string; team_id: string | null }[];
+
+  /** Sondage ouvert qui se termine dans `closesInHours` ; Lina a répondu, Hugo (joignable) non, Emma (non joignable) non. */
+  function seedPoll(over: Record<string, unknown> = {}, closesInHours = 24) {
+    state.clubPolls.push({
+      id: POLL, club_id: CLUB.id, scope: "club", question: "Q ?", details: null, answer_type: "single", audience_type: "all", audience_categories: [], audience_no_category: false, audience_team_ids: [],
+      status: "sent", results_visibility: "staff", auto_remind: true, closes_at: later(closesInHours), sent_at: ago(24), closed_at: null, created_at: ago(30), updated_at: ago(24), targeted_count: 3, reachable_count: 2, ...over,
+    });
+    state.clubPollRecipients.push(
+      { poll_id: POLL, club_id: CLUB.id, licencie_id: LINA, category: null, team_id: null, reachable: true },
+      { poll_id: POLL, club_id: CLUB.id, licencie_id: HUGO, category: null, team_id: null, reachable: true },
+      { poll_id: POLL, club_id: CLUB.id, licencie_id: EMMA, category: null, team_id: null, reachable: false },
+    );
+    state.clubPollResponses.push({ poll_id: POLL, club_id: CLUB.id, licencie_id: LINA, option_ids: [], text_answer: null, answered_at: ago(1) });
+  }
+  const previous = (subjectType: string, subjectId: string, createdAt: string, extra: Record<string, unknown> = {}) =>
+    state.responseReminders.push({ id: `prev-${state.responseReminders.length}`, club_id: CLUB.id, subject_type: subjectType, subject_id: subjectId, team_id: null, automatic: false, sent_by_user_id: "u", sent_by_licencie_id: null, licencie_ids: [HUGO], message: null, created_at: createdAt, ...extra });
+  function seedTraining() {
+    state.trainingOccurrences = [{ id: OCC, club_id: CLUB.id, team_id: U15, starts_at: "2026-12-05T09:00:00Z", status: "scheduled" }];
+  }
+  function seedConvocation(sentAt = "2026-12-01T10:00:00Z") {
+    state.matches = [match("m1", "2026-12-05T09:00:00Z", { is_home: false })];
+    state.convocations = [{ id: CONV, club_id: CLUB.id, match_id: "m1", team_id: U15, revision: 2, sent_at: sentAt, reminded_at: null }];
+    state.convocationRecipients = [{ id: "x2", club_id: CLUB.id, convocation_id: CONV, licencie_id: HUGO, response: "PENDING", removed_at: null }];
+  }
+
+  describe("sondages", () => {
+    it("dans la fenêtre : une relance automatique aux joignables sans réponse, une seule fois (idempotence)", async () => {
+      seedPoll();
+      await runReminders(db());
+      expect(byKey("poll-auto:")).toHaveLength(1);
+      expect(byKey("poll-auto:")[0]).toMatchObject({ kind: "POLL_REMINDER", dedupe_key: `poll-auto:${POLL}`, licencie_ids: [HUGO], title: "Réponse attendue", body: "Le club attend ta réponse à un sondage." });
+      expect(rows()).toHaveLength(1);
+      expect(rows()[0]).toMatchObject({ subject_type: "club_poll", subject_id: POLL, automatic: true, licencie_ids: [HUGO], message: null });
+      // Passages suivants : ni notification ni ligne de plus.
+      await runReminders(db(), { now: new Date(NOW.getTime() + 15 * 60_000) });
+      await runReminders(db(), { now: new Date(NOW.getTime() + 13 * H) });
+      expect(byKey("poll-auto:")).toHaveLength(1);
+      expect(rows()).toHaveLength(1);
+    });
+
+    it("fenêtre : 48 h avant la fin au plus, 2 h au moins ; brouillon, clos ou échu : rien", async () => {
+      seedPoll({}, 60);
+      await runReminders(db());
+      expect(outbox()).toHaveLength(0);
+      state.clubPolls[0]!.closes_at = later(1.5);
+      await runReminders(db());
+      expect(outbox()).toHaveLength(0);
+      state.clubPolls[0]!.closes_at = later(47);
+      state.clubPolls[0]!.status = "closed";
+      await runReminders(db());
+      expect(outbox()).toHaveLength(0);
+      state.clubPolls[0]!.status = "sent";
+      await runReminders(db());
+      expect(byKey("poll-auto:")).toHaveLength(1);
+    });
+
+    it("sautée : heures calmes, auto_remind désactivé, relance < 12 h (manuelle ou automatique), quota atteint", async () => {
+      seedPoll({ auto_remind: false });
+      await runReminders(db());
+      expect(outbox()).toHaveLength(0);
+
+      state.clubPolls[0]!.auto_remind = true;
+      expect((await runReminders(db(), { now: new Date("2026-12-04T22:30:00Z") })).queued).toBe(0); // 23 h 30 à Paris
+      expect(outbox()).toHaveLength(0);
+
+      previous("club_poll", POLL, ago(2)); // relance manuelle récente
+      await runReminders(db());
+      expect(outbox()).toHaveLength(0);
+      state.responseReminders = [];
+      previous("club_poll", POLL, ago(2), { automatic: true, sent_by_user_id: null }); // automatique récente
+      await runReminders(db());
+      expect(outbox()).toHaveLength(0);
+
+      state.responseReminders = [];
+      previous("club_poll", POLL, ago(60));
+      previous("club_poll", POLL, ago(50));
+      previous("club_poll", POLL, ago(40)); // 3 déjà : quota atteint
+      await runReminders(db());
+      expect(outbox()).toHaveLength(0);
+      expect(rows()).toHaveLength(3);
+    });
+
+    it("relance manuelle ancienne (> 12 h) : le rappel part et compte dans le quota", async () => {
+      seedPoll();
+      previous("club_poll", POLL, ago(13));
+      await runReminders(db());
+      expect(byKey("poll-auto:")).toHaveLength(1);
+      expect(rows()).toHaveLength(2);
+      expect(rows().filter((r) => r.automatic)).toHaveLength(1);
+    });
+
+    it("le message libre d'une relance manuelle n'apparaît dans aucune notification", async () => {
+      seedPoll();
+      previous("club_poll", POLL, ago(13), { message: "MESSAGE-SENTINELLE" });
+      await runReminders(db());
+      expect(outbox().length).toBeGreaterThan(0);
+      expect(JSON.stringify(outbox())).not.toContain("MESSAGE-SENTINELLE");
+    });
+  });
+
+  describe("entraînements", () => {
+    it("le rappel part, laisse une ligne automatique et compte dans le quota", async () => {
+      seedTraining();
+      await runReminders(db());
+      expect(byKey("training-response:")).toHaveLength(1);
+      expect(rows()).toHaveLength(1);
+      expect(rows()[0]).toMatchObject({ subject_type: "training", subject_id: OCC, automatic: true, team_id: U15 });
+      expect([...rows()[0]!.licencie_ids].sort()).toEqual([LINA, HUGO, EMMA].sort());
+    });
+    it("sauté si une relance manuelle date de moins de 12 h, ou si le quota est atteint", async () => {
+      seedTraining();
+      previous("training", OCC, ago(3));
+      await runReminders(db());
+      expect(byKey("training-response:")).toHaveLength(0);
+      state.responseReminders = [];
+      previous("training", OCC, ago(60));
+      previous("training", OCC, ago(40));
+      previous("training", OCC, ago(20));
+      await runReminders(db());
+      expect(byKey("training-response:")).toHaveLength(0);
+      expect(rows()).toHaveLength(3);
+    });
+  });
+
+  describe("convocations", () => {
+    it("le rappel part, laisse une ligne automatique (since = sent_at) et compte dans le quota", async () => {
+      seedConvocation();
+      await runReminders(db());
+      expect(byKey("auto-convocation-reminder:")).toHaveLength(1);
+      expect(rows()[0]).toMatchObject({ subject_type: "match_convocation", subject_id: CONV, automatic: true, licencie_ids: [HUGO], team_id: U15 });
+    });
+    it("sauté si une relance manuelle date de moins de 12 h (même si reminded_at n'est pas lu), si le quota est atteint ; une relance d'avant le dernier envoi ne compte plus", async () => {
+      seedConvocation();
+      previous("match_convocation", CONV, ago(2));
+      await runReminders(db());
+      expect(byKey("auto-convocation-reminder:")).toHaveLength(0);
+
+      state.responseReminders = [];
+      previous("match_convocation", CONV, "2026-12-01T12:00:00Z");
+      previous("match_convocation", CONV, "2026-12-01T23:00:00Z");
+      previous("match_convocation", CONV, "2026-12-02T12:00:00Z");
+      await runReminders(db());
+      expect(byKey("auto-convocation-reminder:")).toHaveLength(0);
+      expect(rows()).toHaveLength(3);
+
+      // Nouvel envoi après ces relances : le compteur repart de zéro.
+      state.convocations[0]!.sent_at = "2026-12-03T09:00:00Z";
+      await runReminders(db());
+      expect(byKey("auto-convocation-reminder:")).toHaveLength(1);
+      expect(rows()).toHaveLength(4);
+    });
   });
 });

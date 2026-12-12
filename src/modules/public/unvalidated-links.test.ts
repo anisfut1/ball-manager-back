@@ -114,6 +114,7 @@ const LINKED: [string, string, string, unknown?][] = [
   ["GET", "/team-life/trainings/:occurrenceId", `/team-life/trainings/${ID}`],
   ["PATCH", "/team-life/trainings/:occurrenceId", `/team-life/trainings/${ID}`, {}],
   ["POST", "/team-life/trainings/:occurrenceId/cancel", `/team-life/trainings/${ID}/cancel`, {}],
+  ["POST", "/team-life/trainings/:occurrenceId/remind", `/team-life/trainings/${ID}/remind`],
   ["POST", "/team-life/trainings/:occurrenceId/restore", `/team-life/trainings/${ID}/restore`],
   ["PUT", "/team-life/trainings/:occurrenceId/response", `/team-life/trainings/${ID}/response`, { response: "ABSENT" }],
   ["PUT", "/team-life/trainings/:occurrenceId/attendance/:licencieId", `/team-life/trainings/${ID}/attendance/${OTHER}`, { status: "ABSENT" }],

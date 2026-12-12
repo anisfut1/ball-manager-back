@@ -1,7 +1,7 @@
 # Inventaire des routes de l'API
 
 > Fichier **généré** par `npm run docs:routes` (ops/docs/generate-routes-doc.ts) — ne pas modifier à la main.
-> 242 routes montées dans le code, 234 décrites dans le contrat OpenAPI (`/openapi.json`, `/docs`).
+> 245 routes montées dans le code, 237 décrites dans le contrat OpenAPI (`/openapi.json`, `/docs`).
 
 Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits vérifiés par club ; **Public** = sans compte ; **Public (lien perso si action)** = lecture libre, écriture avec le jeton du lien personnel ; **Secret cron** = `CRON_SECRET`.
 
@@ -152,6 +152,7 @@ Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits v
 | POST | `/v1/clubs/:clubId/polls/:pollId/close` | Compte connecté | Sondage clos |
 | GET | `/v1/clubs/:clubId/polls/:pollId/export.csv` | Compte connecté | CSV (UTF-8 avec BOM) des destinataires et de leurs réponses |
 | GET | `/v1/clubs/:clubId/polls/:pollId/recipients` | Compte connecté | Destinataires, paginés |
+| POST | `/v1/clubs/:clubId/polls/:pollId/remind` | Compte connecté | Joignables sans réponse relancés ; historique à jour |
 | GET | `/v1/clubs/:clubId/polls/:pollId/results` | Compte connecté | Résultats |
 | POST | `/v1/clubs/:clubId/polls/:pollId/send` | Compte connecté | Sondage envoyé, destinataires figés |
 | POST | `/v1/clubs/:clubId/polls/audience-preview` | Compte connecté | Effectifs de l'audience |
@@ -187,7 +188,7 @@ Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits v
 | DELETE | `/v1/clubs/:clubId/team-life/matches/:matchId/laundry` | Compte connecté | Affectation retirée |
 | PUT | `/v1/clubs/:clubId/team-life/matches/:matchId/laundry` | Compte connecté | Lavage attribué par le coach |
 | GET | `/v1/clubs/:clubId/team-life/matches/:matchId/laundry/suggestions` | Compte connecté | Suggestions (lecture seule, aucune affectation créée) |
-| POST | `/v1/clubs/:clubId/team-life/matches/:matchId/remind` | Compte connecté | Relance des sans réponse (affichée sur la Home des familles concernées) |
+| POST | `/v1/clubs/:clubId/team-life/matches/:matchId/remind` | Compte connecté | Relance des sans réponse (affichée sur la Home des familles concernées) ; `availability.reminders` / `convocation.reminders` portent l'historique |
 | GET | `/v1/clubs/:clubId/team-life/planning` | Compte connecté | Planning : matchs FFBB + entraînements |
 | GET | `/v1/clubs/:clubId/team-life/teams/:teamId/overview` | Compte connecté | Vue d'ensemble de l'équipe (prochain match, entraînement, effectif) |
 | GET | `/v1/clubs/:clubId/team-life/teams/:teamId/training-series` | Compte connecté | Créneaux d'entraînement en cours de l'équipe |
@@ -199,6 +200,7 @@ Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits v
 | PATCH | `/v1/clubs/:clubId/team-life/trainings/:occurrenceId` | Compte connecté | Séance modifiée (cette séance uniquement) |
 | PUT | `/v1/clubs/:clubId/team-life/trainings/:occurrenceId/attendance/:licencieId` | Compte connecté | Présence réelle relevée (présent / retard / absent) |
 | POST | `/v1/clubs/:clubId/team-life/trainings/:occurrenceId/cancel` | Compte connecté | Séance annulée (reste visible) |
+| POST | `/v1/clubs/:clubId/team-life/trainings/:occurrenceId/remind` | Compte connecté | Joueurs sans réponse relancés ; historique à jour |
 | POST | `/v1/clubs/:clubId/team-life/trainings/:occurrenceId/restore` | Compte connecté | Séance rétablie |
 
 ## Club — teams
@@ -442,7 +444,7 @@ Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits v
 | PUT | `/v1/public/clubs/:clubSlug/team-life/matches/:matchId/laundry` | Public (lien perso si action) | Lavage attribué par le coach |
 | POST | `/v1/public/clubs/:clubSlug/team-life/matches/:matchId/laundry/seen` | Public (lien perso si action) | « J'ai vu » (licencié désigné) |
 | GET | `/v1/public/clubs/:clubSlug/team-life/matches/:matchId/laundry/suggestions` | Public (lien perso si action) | Suggestions (lecture seule, aucune affectation créée) |
-| POST | `/v1/public/clubs/:clubSlug/team-life/matches/:matchId/remind` | Public (lien perso si action) | Relance des sans réponse (affichée sur la Home des familles concernées) |
+| POST | `/v1/public/clubs/:clubSlug/team-life/matches/:matchId/remind` | Public (lien perso si action) | Relance des sans réponse (affichée sur la Home des familles concernées) ; `availability.reminders` / `convocation.reminders` portent l'historique |
 | POST | `/v1/public/clubs/:clubSlug/team-life/planning` | Public (lien perso si action) | Planning des équipes de l'appareil |
 | GET | `/v1/public/clubs/:clubSlug/team-life/teams/:teamId/overview` | Public (lien perso si action) | Vue d'ensemble (joueurs de l'équipe, coach / admin) |
 | GET | `/v1/public/clubs/:clubSlug/team-life/teams/:teamId/training-series` | Public (lien perso si action) | Créneaux d'entraînement en cours de l'équipe |
@@ -454,6 +456,7 @@ Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits v
 | PATCH | `/v1/public/clubs/:clubSlug/team-life/trainings/:occurrenceId` | Public (lien perso si action) | Séance modifiée (cette séance uniquement) |
 | PUT | `/v1/public/clubs/:clubSlug/team-life/trainings/:occurrenceId/attendance/:licencieId` | Public (lien perso si action) | Présence réelle relevée (présent / retard / absent) |
 | POST | `/v1/public/clubs/:clubSlug/team-life/trainings/:occurrenceId/cancel` | Public (lien perso si action) | Séance annulée (reste visible) |
+| POST | `/v1/public/clubs/:clubSlug/team-life/trainings/:occurrenceId/remind` | Public (lien perso si action) | Joueurs sans réponse relancés ; historique à jour |
 | PUT | `/v1/public/clubs/:clubSlug/team-life/trainings/:occurrenceId/response` | Public (lien perso si action) | Réponse enregistrée pour le licencié du lien |
 | POST | `/v1/public/clubs/:clubSlug/team-life/trainings/:occurrenceId/restore` | Public (lien perso si action) | Séance rétablie |
 
