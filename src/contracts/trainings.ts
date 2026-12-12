@@ -1,4 +1,5 @@
 import { z } from "./zod.js";
+import { ClubPollActionSchema } from "./polls.js";
 import { CoachMatchActionSchema, ConvocationResponseActionSchema, LaundryDutyActionSchema, MatchAvailabilityActionSchema } from "./convocations.js";
 
 /**
@@ -171,6 +172,7 @@ export const ActionCenterActionDtoSchema = z
     ConvocationResponseActionSchema,
     CoachMatchActionSchema,
     LaundryDutyActionSchema,
+    ClubPollActionSchema,
   ])
   .openapi("ActionCenterActionDto");
 

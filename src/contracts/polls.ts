@@ -124,3 +124,67 @@ export type PollRecipientDto = z.infer<typeof PollRecipientDtoSchema>;
 
 export const PollRecipientListDtoSchema = z.object({ recipients: z.array(PollRecipientDtoSchema), total: z.number().int(), nextCursor: z.string().nullable() }).openapi("PollRecipientListDto");
 export type PollRecipientListDto = z.infer<typeof PollRecipientListDtoSchema>;
+
+// ─── Côté licencié (espace public, accueil « À faire ») ─────────────────────
+
+/** Sondage tel que le voit un licencié : jamais l'audience, les effectifs ni l'auteur. */
+export const PollPublicDtoSchema = z
+  .object({
+    id: z.string().uuid(),
+    scope: z.enum(["club", "team"]),
+    question: z.string(),
+    details: z.string().nullable(),
+    answerType: PollAnswerTypeSchema,
+    options: z.array(z.object({ id: z.string().uuid(), label: z.string() })),
+    closesAt: z.string(),
+    /** Seulement pour `scope = team` : nom formaté de l'équipe visée, quand il n'y en a qu'une. */
+    teamName: z.string().nullable(),
+  })
+  .openapi("PollPublicDto");
+export type PollPublicDto = z.infer<typeof PollPublicDtoSchema>;
+
+export const PollPublicPersonDtoSchema = z
+  .object({
+    licencieId: z.string(),
+    firstName: z.string(),
+    currentResponse: z.object({ optionIds: z.array(z.string().uuid()).nullable(), textAnswer: z.string().nullable(), updatedAt: z.string() }).nullable(),
+    /** Pas de réponse et une relance a été envoyée à cette personne. */
+    reminded: z.boolean(),
+  })
+  .openapi("PollPublicPerson");
+export type PollPublicPersonDto = z.infer<typeof PollPublicPersonDtoSchema>;
+
+/** Action `CLUB_POLL` de l'accueil : une par sondage, avec les personnes suivies qui en sont destinataires. */
+export const ClubPollActionSchema = z.object({ type: z.literal("CLUB_POLL"), poll: PollPublicDtoSchema, people: z.array(PollPublicPersonDtoSchema) }).openapi("ClubPollAction");
+export type ClubPollAction = z.infer<typeof ClubPollActionSchema>;
+
+export const PollPublicRequestDtoSchema = z.object({ tokens: z.array(z.string().min(1)).min(1).max(8) }).openapi("PollPublicRequestDto");
+
+export const PollPublicResultsDtoSchema = z
+  .object({
+    answered: z.number().int(),
+    /** Absent pour un sondage à texte libre : jamais les textes des autres. */
+    options: z.array(z.object({ id: z.string().uuid(), label: z.string(), count: z.number().int() })).optional(),
+  })
+  .openapi("PollPublicResultsDto");
+
+export const PollPublicDetailDtoSchema = z
+  .object({
+    poll: PollPublicDtoSchema,
+    people: z.array(PollPublicPersonDtoSchema),
+    open: z.boolean(),
+    /** `null` sauf si les résultats sont visibles des répondants et qu'une personne suivie a répondu. */
+    results: PollPublicResultsDtoSchema.nullable(),
+  })
+  .openapi("PollPublicDetailDto");
+export type PollPublicDetailDto = z.infer<typeof PollPublicDetailDtoSchema>;
+
+export const PollRespondDtoSchema = z
+  .object({
+    tokens: z.array(z.string().min(1)).min(1).max(8),
+    licencieId: z.string().min(1),
+    optionIds: z.array(z.string()).optional(),
+    textAnswer: z.string().optional(),
+  })
+  .openapi("PollRespondDto");
+export type PollRespondDto = z.infer<typeof PollRespondDtoSchema>;

@@ -22,6 +22,7 @@ import { teamOverview } from "./team-overview.js";
 import { assignLaundry, laundrySuggestions, markLaundrySeen, removeLaundry } from "../convocations/laundry.js";
 import { PutLaundryDtoSchema, PutAvailabilityResponseDtoSchema, PutConvocationDraftDtoSchema, PutConvocationResponseDtoSchema } from "../../contracts/convocations.js";
 import { laundryHomeActions, matchHomeActions, matchTeamLife, openAvailability, remindNoResponse, previewConvocation, respondAvailability, respondConvocation, saveDraft, sendConvocation } from "../convocations/service.js";
+import { pollHomeActions } from "../polls/public-service.js";
 import { parse, rangeOf } from "./routes.js";
 import {
   canManageTeam,
@@ -269,15 +270,19 @@ publicTrainingsRouter.post("/action-center", async (c) => {
   // Maillots (Lot 3) : « Vous êtes en charge du lavage des maillots après le match ».
   actions.push(...((await laundryHomeActions(ctx, people.map((p) => ({ licencieId: p.licencieId, firstName: p.firstName, teamId: p.teamId, coachTeams: p.actor.coachTeamList })))) as ActionCenterDto["actions"]));
 
+  // Sondages du club : une action par sondage ouvert dont une personne suivie est destinataire.
+  actions.push(...(await pollHomeActions({ db, clubId: club.id }, people.map((p) => ({ licencieId: p.licencieId, firstName: p.firstName })))));
+
   // Priorité (retour du club) : réponses attendues, puis convocations à confirmer, puis le coach, puis le reste ; chronologique.
   const rank = (a: ActionCenterDto["actions"][number]): number => {
     if (a.type === "TRAINING_RESPONSE") return a.currentResponse ? 3 : 0;
     if (a.type === "MATCH_AVAILABILITY") return a.currentResponse ? 3 : 0;
     if (a.type === "CONVOCATION_RESPONSE") return a.currentResponse === "PENDING" && !a.matchClosed ? 1 : 3;
     if (a.type === "LAUNDRY_DUTY") return a.seenAt ? 3 : 1;
+    if (a.type === "CLUB_POLL") return a.people.some((p) => !p.currentResponse) ? 0 : 3;
     return 2;
   };
-  const when = (a: ActionCenterDto["actions"][number]): string => ("training" in a ? a.training.startsAt : (a.match.startsAt ?? ""));
+  const when = (a: ActionCenterDto["actions"][number]): string => (a.type === "CLUB_POLL" ? a.poll.closesAt : "training" in a ? a.training.startsAt : (a.match.startsAt ?? ""));
   actions.sort((a, b) => rank(a) - rank(b) || when(a).localeCompare(when(b)));
 
   const events: PlanningEventDto[] = await planning(ctx, { teamIds: allTeams, from, to });

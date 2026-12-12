@@ -89,7 +89,7 @@ interface Person {
 // ─── Lecture ─────────────────────────────────────────────────────────────────
 
 /** Lit toutes les pages (PostgREST plafonne une réponse à 1000 lignes). */
-async function fetchAll<T>(page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>, what: string): Promise<T[]> {
+export async function fetchAll<T>(page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>, what: string): Promise<T[]> {
   const out: T[] = [];
   for (let from = 0; ; from += PAGE_SIZE) {
     const { data, error } = await page(from, from + PAGE_SIZE - 1);
