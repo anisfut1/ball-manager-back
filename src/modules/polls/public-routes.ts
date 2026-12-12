@@ -1,11 +1,11 @@
 import { Hono, type Context } from "hono";
 import type { DbClient } from "../../db/client.js";
-import { PollPublicRequestDtoSchema } from "../../contracts/polls.js";
+import { PollPublicRequestDtoSchema, PollRespondDtoSchema } from "../../contracts/polls.js";
 import { resolvePublicClub, type PublicClub } from "../public/club-resolver.js";
 import { accountFromRequest, grantedLicencieIds } from "../public/credential.js";
 import { parse } from "../trainings/routes.js";
 import { peopleOf } from "../trainings/public-routes.js";
-import { pollPublicDetail, type PollViewer } from "./public-service.js";
+import { pollPublicDetail, respondToPoll, type PollViewer } from "./public-service.js";
 
 /**
  * `/v1/public/clubs/{clubSlug}/polls` — sondages côté licencié (espace public).
@@ -64,5 +64,13 @@ publicPollsRouter.post("/:pollId", async (c) => {
   const body = await parse(PollPublicRequestDtoSchema, c);
   const { viewers } = await followedBy(c, body.tokens);
   const detail = await pollPublicDetail({ db: c.get("supabase"), clubId: c.get("publicClub").id }, viewers, c.req.param("pollId"));
+  return c.json(detail, 200, NO_STORE);
+});
+
+publicPollsRouter.post("/:pollId/respond", async (c) => {
+  const body = await parse(PollRespondDtoSchema, c);
+  const { viewers, accountUserId } = await followedBy(c, body.tokens);
+  const userId = accountUserId.get(body.licencieId);
+  const detail = await respondToPoll({ db: c.get("supabase"), clubId: c.get("publicClub").id }, viewers, c.req.param("pollId"), body, userId ? { userId } : null);
   return c.json(detail, 200, NO_STORE);
 });

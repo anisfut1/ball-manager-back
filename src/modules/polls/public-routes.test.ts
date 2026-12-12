@@ -4,7 +4,7 @@ import { hashPublicToken } from "../public-tables/token.js";
 import { formatTeamNameWithGender } from "../../util/team-name.js";
 import { resetRateLimits } from "../../security/rate-limit.js";
 import type { ActionCenterDto } from "../../contracts/trainings.js";
-import type { ClubPollAction, PollPublicDetailDto } from "../../contracts/polls.js";
+import type { ClubPollAction, PollPublicDetailDto, PollRecipientListDto, PollResultsDto, PollDto } from "../../contracts/polls.js";
 
 /** Sondages côté licencié : accueil « À faire », détail, réponse. Données fictives. */
 let state: FakeClubSupabaseState;
@@ -282,6 +282,7 @@ describe("accueil : action CLUB_POLL", () => {
 // ─── Détail ──────────────────────────────────────────────────────────────────
 
 const detailOf = (pollId: string, tokens: string[], headers: Record<string, string> = {}) => send(`/polls/${pollId}`, { tokens }, headers);
+const errorCode = async (res: Response) => ((await res.json()) as { error: { code: string } }).error.code;
 const UNKNOWN_POLL = "99999999-9999-4999-8999-0000000000aa";
 
 describe("détail d'un sondage", () => {
@@ -400,5 +401,187 @@ describe("détail d'un sondage", () => {
   it("corps invalide : 400", async () => {
     const { id } = seedPoll();
     expect((await send(`/polls/${id}`, { tokens: [] }, asUser("parent"))).status).toBe(400);
+  });
+});
+
+// ─── Réponse ─────────────────────────────────────────────────────────────────
+
+const respond = (pollId: string, body: Record<string, unknown>, headers: Record<string, string> = {}) => send(`/polls/${pollId}/respond`, body, headers);
+const stored = (pollId: string, licencieId: string) => state.clubPollResponses.find((r) => r.poll_id === pollId && r.licencie_id === licencieId);
+
+describe("répondre à un sondage", () => {
+  it("parent pour son enfant (compte) : answered_via = account, answered_by_user_id = compte ; renvoie le détail", async () => {
+    const { id, optionIds } = seedPoll();
+    const res = await respond(id, { tokens: as(K1, K2), licencieId: K1, optionIds: [optionIds[1]!] }, asUser("parent"));
+    expect(res.status).toBe(200);
+    const body = await json<PollPublicDetailDto>(res);
+    expect(body.people.find((p) => p.licencieId === K1)?.currentResponse).toMatchObject({ optionIds: [optionIds[1]], textAnswer: null });
+    expect(body.people.find((p) => p.licencieId === K2)?.currentResponse).toBeNull();
+    expect(stored(id, K1)).toMatchObject({ club_id: CLUB_A.id, option_ids: [optionIds[1]], text_answer: null, answered_via: "account", answered_by_user_id: "parent" });
+  });
+
+  it("lien personnel (appareil) : answered_via = device, answered_by_user_id = null", async () => {
+    const { id, optionIds } = seedPoll({ recipients: [LINKY] });
+    expect((await respond(id, { tokens: [LINKY_TOKEN], licencieId: LINKY, optionIds: [optionIds[0]!] })).status).toBe(200);
+    expect(stored(id, LINKY)).toMatchObject({ answered_via: "device", answered_by_user_id: null });
+  });
+
+  it("cas mixte : compte connecté + lien personnel d'un autre licencié → device pour celui-ci, account pour la personne du compte", async () => {
+    const { id, optionIds } = seedPoll({ recipients: [K1, LINKY] });
+    const tokens = [...as(K1), LINKY_TOKEN];
+    expect((await respond(id, { tokens, licencieId: LINKY, optionIds: [optionIds[0]!] }, asUser("mixte"))).status).toBe(200);
+    expect(stored(id, LINKY)).toMatchObject({ answered_via: "device", answered_by_user_id: null });
+    expect((await respond(id, { tokens, licencieId: K1, optionIds: [optionIds[0]!] }, asUser("mixte"))).status).toBe(200);
+    expect(stored(id, K1)).toMatchObject({ answered_via: "account", answered_by_user_id: "mixte" });
+  });
+
+  it("licencié du compte désigné par un lien personnel dans le corps : device (le compte n'est pas la preuve d'accès)", async () => {
+    const { id, optionIds } = seedPoll({ recipients: [K1] });
+    state.publicTokens.push({ id: "tok-k1", club_id: CLUB_A.id, licencie_id: K1, token_hash: hashPublicToken("lien-k1-0123456789"), email: null, created_at: "2026-01-01T00:00:00Z", revoked_at: null, revoked_by: null } as never);
+    expect((await respond(id, { tokens: ["lien-k1-0123456789"], licencieId: K1, optionIds: [optionIds[0]!] }, asUser("mixte"))).status).toBe(200);
+    expect(stored(id, K1)).toMatchObject({ answered_via: "device", answered_by_user_id: null });
+  });
+
+  it("modifier sa réponse : answered_at conservé, updated_at change, une seule ligne", async () => {
+    const { id, optionIds } = seedPoll();
+    seedResponse(id, K1, { option_ids: [optionIds[0]!] }, { answered_at: "2026-10-04T09:00:00.000Z", updated_at: "2026-10-04T09:00:00.000Z" });
+    const res = await respond(id, { tokens: as(K1), licencieId: K1, optionIds: [optionIds[2]!] }, asUser("parent"));
+    expect(res.status).toBe(200);
+    const rows = state.clubPollResponses.filter((r) => r.poll_id === id && r.licencie_id === K1);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ option_ids: [optionIds[2]], answered_at: "2026-10-04T09:00:00.000Z", updated_at: NOW.toISOString() });
+  });
+
+  it("passer d'un choix à un autre ne laisse jamais texte et choix ensemble", async () => {
+    const { id, optionIds } = seedPoll({ answerType: "multiple" });
+    expect((await respond(id, { tokens: as(K1), licencieId: K1, optionIds: [optionIds[0]!, optionIds[1]!] }, asUser("parent"))).status).toBe(200);
+    expect(stored(id, K1)).toMatchObject({ option_ids: [optionIds[0], optionIds[1]], text_answer: null });
+  });
+
+  it("texte libre : réponse rognée enregistrée", async () => {
+    const { id } = seedPoll({ answerType: "text" });
+    expect((await respond(id, { tokens: as(K1), licencieId: K1, textAnswer: "  Mon avis  " }, asUser("parent"))).status).toBe(200);
+    expect(stored(id, K1)).toMatchObject({ option_ids: null, text_answer: "Mon avis" });
+  });
+
+  describe("réponse invalide : 400 POLL_ANSWER_INVALID", () => {
+    const cases: [string, "single" | "multiple" | "text", (o: string[], other: string) => Record<string, unknown>][] = [
+      ["single avec 2 choix", "single", (o) => ({ optionIds: [o[0], o[1]] })],
+      ["single sans choix", "single", () => ({ optionIds: [] })],
+      ["single sans champ", "single", () => ({})],
+      ["single avec un choix d'un autre sondage", "single", (_o, other) => ({ optionIds: [other] })],
+      ["single avec du texte", "single", (o) => ({ optionIds: [o[0]], textAnswer: "non" })],
+      ["multiple sans choix", "multiple", () => ({ optionIds: [] })],
+      ["multiple avec doublon", "multiple", (o) => ({ optionIds: [o[0], o[0]] })],
+      ["multiple avec un choix d'un autre sondage", "multiple", (o, other) => ({ optionIds: [o[0], other] })],
+      ["choix qui n'est pas un identifiant", "single", () => ({ optionIds: ["pas-un-uuid"] })],
+      ["texte vide", "text", () => ({ textAnswer: "" })],
+      ["texte d'espaces", "text", () => ({ textAnswer: "   " })],
+      ["texte de 1001 caractères", "text", () => ({ textAnswer: "a".repeat(1001) })],
+      ["texte avec des choix", "text", () => ({ textAnswer: "oui", optionIds: ["88888888-8888-4888-8888-000000000001"] })],
+      ["texte sans champ", "text", () => ({})],
+    ];
+    it.each(cases)("%s", async (_label, answerType, build) => {
+      const { id, optionIds } = seedPoll({ answerType });
+      const other = seedPoll({ recipients: [OTHER] }).optionIds[0]!;
+      const res = await respond(id, { tokens: as(K1), licencieId: K1, ...build(optionIds, other) }, asUser("parent"));
+      expect(res.status).toBe(400);
+      expect(await errorCode(res)).toBe("POLL_ANSWER_INVALID");
+      expect(stored(id, K1)).toBeUndefined();
+    });
+
+    it("texte de 1000 caractères : accepté", async () => {
+      const { id } = seedPoll({ answerType: "text" });
+      expect((await respond(id, { tokens: as(K1), licencieId: K1, textAnswer: "a".repeat(1000) }, asUser("parent"))).status).toBe(200);
+    });
+  });
+
+  it("sondage clos (statut ou date dépassée) : 409 POLL_CLOSED, rien d'enregistré", async () => {
+    const closed = seedPoll({ status: "closed" });
+    const expired = seedPoll({ closesInDays: -1 });
+    for (const poll of [closed, expired]) {
+      const res = await respond(poll.id, { tokens: as(K1), licencieId: K1, optionIds: [poll.optionIds[0]!] }, asUser("parent"));
+      expect(res.status).toBe(409);
+      expect(await errorCode(res)).toBe("POLL_CLOSED");
+      expect(stored(poll.id, K1)).toBeUndefined();
+    }
+  });
+
+  it("404 POLL_NOT_FOUND identique : licencié non suivi, non destinataire, autre club, lien `request`, sondage inconnu", async () => {
+    const forK2 = seedPoll({ recipients: [K2] });
+    const forOther = seedPoll({ recipients: [OTHER] });
+    const otherClub = seedPoll({ clubId: CLUB_B.id, recipients: [ZOE] });
+    const cleoPoll = seedPoll({ recipients: [CLEO] });
+    const opt = (p: { optionIds: string[] }) => ({ optionIds: [p.optionIds[0]!] });
+    const cases: [string, Response][] = [
+      ["inconnu", await respond(UNKNOWN_POLL, { tokens: as(K1), licencieId: K1, ...opt(forK2) }, asUser("parent"))],
+      ["licencié non suivi (OTHER)", await respond(forOther.id, { tokens: as(K1), licencieId: OTHER, ...opt(forOther) }, asUser("parent"))],
+      ["suivi mais non destinataire (K1)", await respond(forK2.id, { tokens: as(K1, K2), licencieId: K1, ...opt(forK2) }, asUser("parent"))],
+      ["licencié d'un autre compte", await respond(forK2.id, { tokens: as(K2), licencieId: K2, ...opt(forK2) }, asUser("solo"))],
+      ["autre club", await respond(otherClub.id, { tokens: as(K1), licencieId: ZOE, ...opt(otherClub) }, asUser("parent"))],
+      ["lien request", await respond(cleoPoll.id, { tokens: as(CLEO), licencieId: CLEO, ...opt(cleoPoll) }, asUser("cleo"))],
+      ["id de sondage invalide", await respond("pas-un-uuid", { tokens: as(K1), licencieId: K1, ...opt(forK2) }, asUser("parent"))],
+    ];
+    const bodies: string[] = [];
+    for (const [label, res] of cases) {
+      expect(res.status, label).toBe(404);
+      bodies.push(await res.text());
+    }
+    expect(new Set(bodies).size).toBe(1);
+    expect(JSON.parse(bodies[0]!).error.code).toBe("POLL_NOT_FOUND");
+    expect(state.clubPollResponses).toEqual([]);
+  });
+
+  it("le 404 prime sur le 409 : sondage clos d'un licencié non destinataire", async () => {
+    const closed = seedPoll({ status: "closed", recipients: [OTHER] });
+    const res = await respond(closed.id, { tokens: as(K1), licencieId: K1, optionIds: [closed.optionIds[0]!] }, asUser("parent"));
+    expect(res.status).toBe(404);
+  });
+
+  it("aucune fuite dans la réponse : ni nom, ni e-mail, ni texte d'un autre destinataire", async () => {
+    const { id, optionIds } = seedPoll({ visibility: "respondents", recipients: [K1, OTHER] });
+    seedResponse(id, OTHER, { option_ids: [optionIds[0]!] });
+    const res = await respond(id, { tokens: as(K1), licencieId: K1, optionIds: [optionIds[1]!] }, asUser("parent"));
+    const text = await res.text();
+    for (const s of SENTINELS) expect(text).not.toContain(s);
+    expect(JSON.parse(text).results.answered).toBe(2);
+  });
+
+  it("corps invalide : 400", async () => {
+    const { id } = seedPoll();
+    expect((await respond(id, { tokens: as(K1) }, asUser("parent"))).status).toBe(400);
+    expect((await respond(id, { licencieId: K1 }, asUser("parent"))).status).toBe(400);
+  });
+});
+
+describe("résultats admin après des réponses publiques", () => {
+  it("results.totals.answered, byCategory et recipients?status=answered les reflètent", async () => {
+    state.memberships.push({ id: "55555555-5555-4555-8555-000000000001", club_id: CLUB_A.id, user_id: "admin", status: "active" });
+    state.roles.push({ membership_id: "55555555-5555-4555-8555-000000000001", role: "club_admin", scope_team_id: null });
+    const admin = (path: string, init: { method?: string; body?: unknown } = {}) =>
+      app.request(`/v1/clubs/${CLUB_A.id}/polls${path}`, { method: init.method ?? "GET", headers: { "content-type": "application/json", ...asUser("admin") }, body: init.body === undefined ? undefined : JSON.stringify(init.body) });
+
+    const created = await json<PollDto>(await admin("", { method: "POST", body: { question: "Repas du club ?", answerType: "single", options: ["Vendredi", "Samedi"], closesAt: inDays(7), audience: { type: "all" }, resultsVisibility: "respondents" } }));
+    expect((await admin(`/${created.id}/send`, { method: "POST" })).status).toBe(200);
+    const [friday, saturday] = created.options.map((o) => o.id);
+
+    expect((await respond(created.id, { tokens: as(K1, K2), licencieId: K1, optionIds: [friday!] }, asUser("parent"))).status).toBe(200);
+    expect((await respond(created.id, { tokens: as(K1, K2), licencieId: K2, optionIds: [saturday!] }, asUser("parent"))).status).toBe(200);
+    expect((await respond(created.id, { tokens: [LINKY_TOKEN], licencieId: LINKY, optionIds: [friday!] })).status).toBe(200);
+
+    const results = await json<PollResultsDto>(await admin(`/${created.id}/results`));
+    expect(results.totals.answered).toBe(3);
+    expect(results.options.map((o) => [o.label, o.count])).toEqual([["Vendredi", 2], ["Samedi", 1]]);
+    expect(results.byCategory.reduce((sum, c) => sum + c.answered, 0)).toBe(3);
+
+    const answered = await json<PollRecipientListDto>(await admin(`/${created.id}/recipients?status=answered`));
+    expect(answered.recipients.map((r) => r.licencieId).sort()).toEqual([K1, K2, LINKY].sort());
+    expect(answered.recipients.find((r) => r.licencieId === K2)?.response?.optionLabels).toEqual(["Samedi"]);
+
+    // Changer d'avis met à jour les résultats, sans doubler la ligne.
+    expect((await respond(created.id, { tokens: as(K1), licencieId: K1, optionIds: [saturday!] }, asUser("parent"))).status).toBe(200);
+    const after = await json<PollResultsDto>(await admin(`/${created.id}/results`));
+    expect(after.totals.answered).toBe(3);
+    expect(after.options.map((o) => o.count)).toEqual([1, 2]);
   });
 });

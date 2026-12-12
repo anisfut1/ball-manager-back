@@ -154,6 +154,7 @@ import {
   PollPublicDetailDtoSchema,
   PollPublicRequestDtoSchema,
   PollRecipientListDtoSchema,
+  PollRespondDtoSchema,
   PollResultsDtoSchema,
   UpdatePollDtoSchema,
 } from "./contracts/polls.js";
@@ -1543,6 +1544,18 @@ registry.registerPath({ method: "post", path: "/v1/public/clubs/{clubSlug}/team-
     path: base,
     request: { params, ...body(PollPublicRequestDtoSchema) },
     responses: { 200: jsonResponse("Sondage, personnes suivies destinataires et leur réponse ; résultats si le club les ouvre aux répondants", PollPublicDetailDtoSchema), ...errorResponses, ...validationResponses, ...notFoundPoll },
+  });
+  registry.registerPath({
+    method: "post",
+    path: `${base}/respond`,
+    request: { params, ...body(PollRespondDtoSchema) },
+    responses: {
+      200: jsonResponse("Réponse enregistrée (créée ou modifiée) ; détail à jour", PollPublicDetailDtoSchema),
+      ...errorResponses,
+      ...validationResponses,
+      ...notFoundPoll,
+      409: jsonResponse("Sondage clos (POLL_CLOSED)", ErrorEnvelopeSchema),
+    },
   });
 }
 
