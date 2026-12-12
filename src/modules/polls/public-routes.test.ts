@@ -426,20 +426,37 @@ describe("répondre à un sondage", () => {
     expect(stored(id, LINKY)).toMatchObject({ answered_via: "device", answered_by_user_id: null });
   });
 
-  it("cas mixte : compte connecté + lien personnel d'un autre licencié → device pour celui-ci, account pour la personne du compte", async () => {
+  it("cas mixte : compte connecté + lien personnel d'un licencié non rattaché au compte → 404 POLL_NOT_FOUND, comme l'accueil", async () => {
     const { id, optionIds } = seedPoll({ recipients: [K1, LINKY] });
     const tokens = [...as(K1), LINKY_TOKEN];
-    expect((await respond(id, { tokens, licencieId: LINKY, optionIds: [optionIds[0]!] }, asUser("mixte"))).status).toBe(200);
-    expect(stored(id, LINKY)).toMatchObject({ answered_via: "device", answered_by_user_id: null });
+    const res = await respond(id, { tokens, licencieId: LINKY, optionIds: [optionIds[0]!] }, asUser("mixte"));
+    expect(res.status).toBe(404);
+    expect(await errorCode(res)).toBe("POLL_NOT_FOUND");
+    expect(stored(id, LINKY)).toBeUndefined();
+    // L'accueil ne montre pas non plus ce licencié.
+    const home = await send("/team-life/action-center", { tokens }, asUser("mixte"));
+    expect((await json<ActionCenterDto>(home)).people.map((p) => p.licencieId)).toEqual([K1]);
+    // La personne du compte, elle, répond normalement en « account ».
     expect((await respond(id, { tokens, licencieId: K1, optionIds: [optionIds[0]!] }, asUser("mixte"))).status).toBe(200);
     expect(stored(id, K1)).toMatchObject({ answered_via: "account", answered_by_user_id: "mixte" });
   });
 
-  it("licencié du compte désigné par un lien personnel dans le corps : device (le compte n'est pas la preuve d'accès)", async () => {
+  it("licencié du compte désigné par un lien personnel dans le corps, compte présent : refusé (404), comme l'accueil", async () => {
     const { id, optionIds } = seedPoll({ recipients: [K1] });
     state.publicTokens.push({ id: "tok-k1", club_id: CLUB_A.id, licencie_id: K1, token_hash: hashPublicToken("lien-k1-0123456789"), email: null, created_at: "2026-01-01T00:00:00Z", revoked_at: null, revoked_by: null } as never);
-    expect((await respond(id, { tokens: ["lien-k1-0123456789"], licencieId: K1, optionIds: [optionIds[0]!] }, asUser("mixte"))).status).toBe(200);
-    expect(stored(id, K1)).toMatchObject({ answered_via: "device", answered_by_user_id: null });
+    expect((await respond(id, { tokens: ["lien-k1-0123456789"], licencieId: K1, optionIds: [optionIds[0]!] }, asUser("mixte"))).status).toBe(404);
+    expect(stored(id, K1)).toBeUndefined();
+  });
+
+  it("session d'appareil (sans compte) : answered_via = device, answered_by_user_id = null", async () => {
+    const { generateSessionSecret, sha256Hex } = await import("../device-auth/secrets.js");
+    const secret = generateSessionSecret();
+    const { id, optionIds } = seedPoll({ recipients: [LINKY] });
+    state.deviceSessions.push({ id: "sess-linky", club_id: CLUB_A.id, platform: "ios", secret_hash: sha256Hex(secret), last_used_at: NOW.toISOString(), expires_at: inDays(5), revoked_at: null } as never);
+    state.deviceSessionGrants.push({ session_id: "sess-linky", club_id: CLUB_A.id, licencie_id: LINKY, token_id: "tok-linky" } as never);
+    const res = await respond(id, { tokens: as(LINKY), licencieId: LINKY, optionIds: [optionIds[0]!] }, { authorization: `Bearer ${secret}` });
+    expect(res.status).toBe(200);
+    expect(stored(id, LINKY)).toMatchObject({ answered_via: "device", answered_by_user_id: null });
   });
 
   it("modifier sa réponse : answered_at conservé, updated_at change, une seule ligne", async () => {
