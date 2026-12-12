@@ -437,7 +437,7 @@ export async function closePoll(ctx: PollCtx, pollId: string, now: Date = new Da
 // ─── Résultats et destinataires ──────────────────────────────────────────────
 
 export interface RecipientFilter {
-  /** `no_response`, `answered`, `unreachable` ou `option:<id>`. */
+  /** `no_response` (joignables sans réponse), `answered`, `unreachable` (non joignables sans réponse) ou `option:<id>`. */
   status?: string;
   /** Catégories voulues (`null` = Sans catégorie) ; absent = toutes. */
   categories?: (string | null)[];
@@ -498,13 +498,22 @@ function applyFilter(entries: readonly Entry[], categories: Set<string | null> |
   const needle = q ? normalizeText(q) : "";
   return entries.filter((e) => {
     if (categories && !categories.has(e.recipient.category)) return false;
-    if (status === "no_response" && e.response) return false;
+    // `no_response` = joignables sans réponse (ceux qu'on relance) ; `unreachable` = non joignables sans réponse.
+    if (status === "no_response" && (e.response || !e.recipient.reachable)) return false;
     if (status === "answered" && !e.response) return false;
-    if (status === "unreachable" && e.recipient.reachable) return false;
+    if (status === "unreachable" && (e.response || e.recipient.reachable)) return false;
     if (optionId && !(e.response?.option_ids ?? []).includes(optionId)) return false;
     if (needle && !normalizeText(`${e.firstName} ${e.lastName} ${e.lastName} ${e.firstName}`).includes(needle)) return false;
     return true;
   });
+}
+
+/** Sans réponse : les joignables (à relancer) d'un côté, les non joignables (rien à faire dans l'app) de l'autre. */
+function awaiting(entries: readonly Entry[]): { noResponse: number; unreachableNoResponse: number } {
+  return {
+    noResponse: entries.filter((e) => !e.response && e.recipient.reachable).length,
+    unreachableNoResponse: entries.filter((e) => !e.response && !e.recipient.reachable).length,
+  };
 }
 
 function countOptions(options: readonly OptionRow[], entries: readonly Entry[]): { id: string; label: string; count: number }[] {
@@ -519,7 +528,7 @@ export async function pollResults(ctx: PollCtx, pollId: string, filter: { catego
   const entries = applyFilter(all, await checkFilterCategories(ctx, all, filter.categories), undefined, undefined, options);
 
   const reachable = entries.filter((e) => e.recipient.reachable).length;
-  const answered = entries.filter((e) => e.response).length;
+  const answered = entries.filter((e) => e.response).length; // y compris un non joignable à l'envoi qui a répondu depuis
   const groups = new Map<string | null, Entry[]>();
   for (const e of entries) groups.set(e.recipient.category, [...(groups.get(e.recipient.category) ?? []), e]);
 
@@ -529,7 +538,7 @@ export async function pollResults(ctx: PollCtx, pollId: string, filter: { catego
     status: row.status,
     open: isOpen(row, now),
     closesAt: row.closes_at,
-    totals: { targeted: entries.length, reachable, unreachable: entries.length - reachable, answered, noResponse: entries.length - answered },
+    totals: { targeted: entries.length, reachable, unreachable: entries.length - reachable, answered, ...awaiting(entries) },
     options: countOptions(options, entries),
     byCategory: [...groups.entries()]
       .sort(([a], [b]) => compareCategories(a, b))
@@ -539,6 +548,7 @@ export async function pollResults(ctx: PollCtx, pollId: string, filter: { catego
         targeted: group.length,
         reachable: group.filter((e) => e.recipient.reachable).length,
         answered: group.filter((e) => e.response).length,
+        ...awaiting(group),
         options: countOptions(options, group),
       })),
     // Les relances arrivent avec un lot ultérieur : rien d'envoyé pour l'instant.

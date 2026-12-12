@@ -414,7 +414,7 @@ describe("résultats", () => {
     answer(sent.id, EVA, { option_ids: [vendredi!.id] });
 
     const all = await json<PollResultsDto>(await polls(`/${sent.id}/results`));
-    expect(all.totals).toEqual({ targeted: 6, reachable: 3, unreachable: 3, answered: 3, noResponse: 3 });
+    expect(all.totals).toEqual({ targeted: 6, reachable: 3, unreachable: 3, answered: 3, noResponse: 0, unreachableNoResponse: 3 });
     expect(all.options.map((o) => [o.label, o.count])).toEqual([["Vendredi", 2], ["Samedi", 1]]);
     expect(all.reminders).toEqual({ used: 0, max: 3, history: [] });
     expect(all.byCategory.map((c) => [c.category, c.label, c.targeted, c.reachable, c.answered])).toEqual([
@@ -427,7 +427,7 @@ describe("résultats", () => {
     expect(all.byCategory.find((c) => c.category === "U15")!.options.map((o) => o.count)).toEqual([1, 0]);
 
     const filtered = await json<PollResultsDto>(await polls(`/${sent.id}/results?categories=U15,_none`));
-    expect(filtered.totals).toEqual({ targeted: 2, reachable: 2, unreachable: 0, answered: 2, noResponse: 0 });
+    expect(filtered.totals).toEqual({ targeted: 2, reachable: 2, unreachable: 0, answered: 2, noResponse: 0, unreachableNoResponse: 0 });
     expect(filtered.byCategory.map((c) => c.category)).toEqual(["U15", null]);
     expect(filtered.options.map((o) => o.count)).toEqual([1, 1]);
     expect(filtered.byCategory.reduce((n, c) => n + c.targeted, 0)).toBe(filtered.totals.targeted);
@@ -460,7 +460,7 @@ describe("destinataires", () => {
 
     expect(names(await list())).toEqual(["Cléo", "Ben", "Dan", "Fay", "Ana", "Eva"].sort((a, b) => ({ Ana: "Martin", Ben: "Durand", Cléo: "Bernard", Dan: "Petit", Eva: "Roux", Fay: "Moreau" }[a]!).localeCompare({ Ana: "Martin", Ben: "Durand", Cléo: "Bernard", Dan: "Petit", Eva: "Roux", Fay: "Moreau" }[b]!, "fr")));
     expect(names(await list("?status=answered")).sort()).toEqual(["Ana", "Eva"]);
-    expect(names(await list("?status=no_response")).sort()).toEqual(["Ben", "Cléo", "Dan", "Fay"]);
+    expect(names(await list("?status=no_response")).sort()).toEqual(["Ben"]);
     expect(names(await list("?status=unreachable")).sort()).toEqual(["Cléo", "Dan", "Fay"]);
     expect(names(await list(`?status=option:${vendredi!.id}`)).sort()).toEqual(["Ana", "Eva"]);
     expect(names(await list("?categories=U11"))).toEqual(["Cléo", "Dan"]);
@@ -526,5 +526,50 @@ describe("aucune donnée personnelle ne sort", () => {
     for (const body of bodies.slice(1, 3)) {
       for (const key of ["email", "phone", "licenseNumber", "license_number", "birthDate", "birth_date"]) expect(body).not.toContain(key);
     }
+  });
+});
+
+describe("compteurs : seuls les joignables sans réponse restent à relancer", () => {
+  const rid = (n: number) => `99999999-9999-4999-8999-${String(n).padStart(12, "0")}`;
+  const POLL = "aaaaaaaa-1111-4111-8111-000000000001";
+
+  /** 17 ciblés : R01–R14 joignables (R01–R08 en U15, le reste sans catégorie), R15–R17 non joignables. */
+  function seedSeventeen() {
+    state.clubPolls.push({
+      id: POLL, club_id: CLUB_A.id, scope: "club", question: "Q ?", details: null, answer_type: "single", audience_type: "all", audience_categories: [], audience_no_category: false, audience_team_ids: [],
+      status: "sent", results_visibility: "staff", auto_remind: true, closes_at: inDays(5), sent_at: inDays(-1), closed_at: null, created_at: inDays(-2), updated_at: inDays(-1), targeted_count: 17, reachable_count: 14,
+    });
+    for (let n = 1; n <= 17; n += 1) {
+      state.clubPollRecipients.push({ poll_id: POLL, club_id: CLUB_A.id, licencie_id: rid(n), category: n <= 8 ? "U15" : null, team_id: null, reachable: n <= 14 });
+    }
+    state.clubPollOptions.push({ id: "bbbbbbbb-1111-4111-8111-000000000001", poll_id: POLL, club_id: CLUB_A.id, position: 0, label: "Oui" });
+    // R01 (joignable) et R15 (non joignable à l'envoi) ont répondu.
+    answer(POLL, rid(1), { option_ids: ["bbbbbbbb-1111-4111-8111-000000000001"] });
+    answer(POLL, rid(15), { option_ids: ["bbbbbbbb-1111-4111-8111-000000000001"] });
+  }
+
+  it("17 ciblés, 14 joignables, une réponse de chaque côté : answered 2, noResponse 13, unreachableNoResponse 2", async () => {
+    seedSeventeen();
+    const results = await json<PollResultsDto>(await polls(`/${POLL}/results`));
+    expect(results.totals).toEqual({ targeted: 17, reachable: 14, unreachable: 3, answered: 2, noResponse: 13, unreachableNoResponse: 2 });
+    const u15 = results.byCategory.find((c) => c.category === "U15")!;
+    const none = results.byCategory.find((c) => c.category === null)!;
+    expect([u15.targeted, u15.reachable, u15.answered, u15.noResponse, u15.unreachableNoResponse]).toEqual([8, 8, 1, 7, 0]);
+    expect([none.targeted, none.reachable, none.answered, none.noResponse, none.unreachableNoResponse]).toEqual([9, 6, 1, 6, 2]);
+    expect(results.byCategory.reduce((n, c) => n + c.noResponse, 0)).toBe(results.totals.noResponse);
+    expect(results.byCategory.reduce((n, c) => n + c.unreachableNoResponse, 0)).toBe(results.totals.unreachableNoResponse);
+    // Filtré par catégorie : mêmes règles.
+    const filtered = await json<PollResultsDto>(await polls(`/${POLL}/results?categories=_none`));
+    expect(filtered.totals).toMatchObject({ targeted: 9, answered: 1, noResponse: 6, unreachableNoResponse: 2 });
+  });
+
+  it("filtre status : no_response = joignables sans réponse, unreachable = non joignables sans réponse, answered inchangé", async () => {
+    seedSeventeen();
+    const total = async (status: string) => (await json<PollRecipientListDto>(await polls(`/${POLL}/recipients?status=${status}&limit=200`))).total;
+    expect(await total("no_response")).toBe(13);
+    expect(await total("unreachable")).toBe(2);
+    expect(await total("answered")).toBe(2);
+    const noResponse = await json<PollRecipientListDto>(await polls(`/${POLL}/recipients?status=no_response&limit=200`));
+    expect(noResponse.recipients.every((r) => r.reachable && r.response === null)).toBe(true);
   });
 });

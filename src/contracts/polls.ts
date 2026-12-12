@@ -90,7 +90,17 @@ export const PollResultsDtoSchema = z
     open: z.boolean(),
     closesAt: z.string(),
     /** Calculés sur les catégories demandées (toutes si `categories` est absent). */
-    totals: z.object({ targeted: z.number().int(), reachable: z.number().int(), unreachable: z.number().int(), answered: z.number().int(), noResponse: z.number().int() }),
+    totals: z.object({
+      targeted: z.number().int(),
+      reachable: z.number().int(),
+      unreachable: z.number().int(),
+      /** Toutes les réponses, y compris celles d'un licencié non joignable à l'envoi. */
+      answered: z.number().int(),
+      /** Joignables sans réponse : ceux qu'une relance atteint. */
+      noResponse: z.number().int(),
+      /** Non joignables sans réponse. */
+      unreachableNoResponse: z.number().int(),
+    }),
     /** Décompte par choix ; vide pour un sondage à texte libre. */
     options: z.array(PollOptionCountDtoSchema),
     byCategory: z.array(
@@ -100,6 +110,8 @@ export const PollResultsDtoSchema = z
         targeted: z.number().int(),
         reachable: z.number().int(),
         answered: z.number().int(),
+        noResponse: z.number().int(),
+        unreachableNoResponse: z.number().int(),
         options: z.array(PollOptionCountDtoSchema),
       }),
     ),
