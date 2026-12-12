@@ -1,0 +1,119 @@
+import { z } from "./zod.js";
+
+/** Sondages du club (espace admin) : voir src/modules/polls/. */
+
+export const PollAnswerTypeSchema = z.enum(["single", "multiple", "text"]).openapi("PollAnswerType");
+export const PollStatusSchema = z.enum(["draft", "sent", "closed"]).openapi("PollStatus");
+export const PollAudienceTypeSchema = z.enum(["all", "categories", "teams", "staff"]).openapi("PollAudienceType");
+
+/**
+ * Audience d'un sondage. `categories` : valeurs de `GET …/polls/categories`,
+ * `null` = « Sans catégorie ». `teamIds` : équipes du club.
+ */
+export const PollAudienceDtoSchema = z
+  .object({
+    type: PollAudienceTypeSchema,
+    categories: z.array(z.string().trim().min(1).max(40).nullable()).max(30).optional(),
+    teamIds: z.array(z.string().uuid()).max(100).optional(),
+  })
+  .strict()
+  .openapi("PollAudienceDto");
+export type PollAudienceDto = z.infer<typeof PollAudienceDtoSchema>;
+
+export const CreatePollDtoSchema = z
+  .object({
+    question: z.string().trim().min(1, "Écris la question du sondage.").max(200, "La question fait 200 caractères au plus."),
+    details: z.string().trim().max(1000, "Les précisions font 1000 caractères au plus.").nullish(),
+    answerType: PollAnswerTypeSchema,
+    /** Libellés des choix : 2 à 20 pour `single` et `multiple`, aucun pour `text`. */
+    options: z.array(z.string().trim().min(1, "Un choix ne peut pas être vide.").max(120, "Un choix fait 120 caractères au plus.")).max(20, "20 choix au plus.").optional(),
+    /** Fin du sondage (ISO 8601, dans le futur). */
+    closesAt: z.string().datetime({ offset: true, message: "closesAt doit être une date ISO 8601." }),
+    audience: PollAudienceDtoSchema,
+  })
+  .strict()
+  .openapi("CreatePollDto");
+export type CreatePollDto = z.infer<typeof CreatePollDtoSchema>;
+
+export const UpdatePollDtoSchema = CreatePollDtoSchema.partial().strict().openapi("UpdatePollDto");
+export type UpdatePollDto = z.infer<typeof UpdatePollDtoSchema>;
+
+export const PollAudiencePreviewRequestDtoSchema = z.object({ audience: PollAudienceDtoSchema }).strict().openapi("PollAudiencePreviewRequestDto");
+
+export const PollCategoryDtoSchema = z.object({ category: z.string().nullable().openapi({ description: "`null` : Sans catégorie" }), label: z.string(), count: z.number().int() }).openapi("PollCategoryDto");
+export const PollCategoryListDtoSchema = z.object({ categories: z.array(PollCategoryDtoSchema) }).openapi("PollCategoryListDto");
+
+export const PollOptionDtoSchema = z.object({ id: z.string().uuid(), position: z.number().int(), label: z.string() }).openapi("PollOptionDto");
+
+export const PollDtoSchema = z
+  .object({
+    id: z.string().uuid(),
+    scope: z.enum(["club", "team"]),
+    question: z.string(),
+    details: z.string().nullable(),
+    answerType: PollAnswerTypeSchema,
+    options: z.array(PollOptionDtoSchema),
+    audience: z.object({ type: PollAudienceTypeSchema, categories: z.array(z.string().nullable()), teamIds: z.array(z.string().uuid()) }),
+    status: PollStatusSchema,
+    /** `status = 'sent'` et la date de fin n'est pas passée. */
+    open: z.boolean(),
+    closesAt: z.string(),
+    sentAt: z.string().nullable(),
+    closedAt: z.string().nullable(),
+    createdAt: z.string(),
+    /** Effectifs figés à l'envoi (`null` pour un brouillon). */
+    targeted: z.number().int().nullable(),
+    reachable: z.number().int().nullable(),
+  })
+  .openapi("PollDto");
+export type PollDto = z.infer<typeof PollDtoSchema>;
+
+export const PollListDtoSchema = z.object({ polls: z.array(PollDtoSchema) }).openapi("PollListDto");
+
+export const PollAudiencePreviewDtoSchema = z.object({ targeted: z.number().int(), reachable: z.number().int(), unreachable: z.number().int() }).openapi("PollAudiencePreviewDto");
+export type PollAudiencePreviewDto = z.infer<typeof PollAudiencePreviewDtoSchema>;
+
+const PollOptionCountDtoSchema = z.object({ id: z.string().uuid(), label: z.string(), count: z.number().int() });
+
+export const PollResultsDtoSchema = z
+  .object({
+    pollId: z.string().uuid(),
+    answerType: PollAnswerTypeSchema,
+    status: PollStatusSchema,
+    open: z.boolean(),
+    closesAt: z.string(),
+    /** Calculés sur les catégories demandées (toutes si `categories` est absent). */
+    totals: z.object({ targeted: z.number().int(), reachable: z.number().int(), unreachable: z.number().int(), answered: z.number().int(), noResponse: z.number().int() }),
+    /** Décompte par choix ; vide pour un sondage à texte libre. */
+    options: z.array(PollOptionCountDtoSchema),
+    byCategory: z.array(
+      z.object({
+        category: z.string().nullable(),
+        label: z.string(),
+        targeted: z.number().int(),
+        reachable: z.number().int(),
+        answered: z.number().int(),
+        options: z.array(PollOptionCountDtoSchema),
+      }),
+    ),
+    reminders: z.object({ used: z.number().int(), max: z.number().int(), history: z.array(z.object({ at: z.string(), recipients: z.number().int() })) }),
+  })
+  .openapi("PollResultsDto");
+export type PollResultsDto = z.infer<typeof PollResultsDtoSchema>;
+
+export const PollRecipientDtoSchema = z
+  .object({
+    licencieId: z.string().uuid(),
+    firstName: z.string(),
+    lastName: z.string(),
+    category: z.string().nullable(),
+    team: z.object({ id: z.string().uuid(), name: z.string() }).nullable(),
+    reachable: z.boolean(),
+    response: z.object({ optionIds: z.array(z.string().uuid()), optionLabels: z.array(z.string()), text: z.string().nullable() }).nullable(),
+    answeredAt: z.string().nullable(),
+  })
+  .openapi("PollRecipientDto");
+export type PollRecipientDto = z.infer<typeof PollRecipientDtoSchema>;
+
+export const PollRecipientListDtoSchema = z.object({ recipients: z.array(PollRecipientDtoSchema), total: z.number().int(), nextCursor: z.string().nullable() }).openapi("PollRecipientListDto");
+export type PollRecipientListDto = z.infer<typeof PollRecipientListDtoSchema>;
