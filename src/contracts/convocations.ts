@@ -1,4 +1,5 @@
 import { z } from "./zod.js";
+import { ReminderStatusDtoSchema } from "./reminders.js";
 
 /**
  * Vie d'équipe — Lot 2 : disponibilités des matchs et convocations. Voir
@@ -91,6 +92,8 @@ export const MatchTeamLifeDtoSchema = z
       openedAt: z.string().nullable(),
       /** Dernière relance des sans réponse (null = jamais). */
       remindedAt: z.string().nullable(),
+      /** Historique et limites des relances (12 h entre deux, 3 au plus). */
+      reminders: ReminderStatusDtoSchema,
       counts: AvailabilityCountsDtoSchema,
       roster: z.array(z.object({ licencie: LicencieRef, response: MatchAvailabilityValueSchema.nullable(), respondedAt: z.string().nullable() })),
     }),
@@ -106,6 +109,8 @@ export const MatchTeamLifeDtoSchema = z
         hasUnsentChanges: z.boolean(),
         /** Dernière relance des « en attente » depuis le dernier envoi (null = jamais). */
         remindedAt: z.string().nullable(),
+        /** Historique et limites des relances depuis le dernier envoi. */
+        reminders: ReminderStatusDtoSchema,
         /** Le match FFBB a changé depuis l'envoi (date / heure, lieu) : jamais corrigé en silence. */
         matchChanges: z.array(z.enum(["DATE", "VENUE", "STATUS"])),
         counts: ConvocationCountsDtoSchema,

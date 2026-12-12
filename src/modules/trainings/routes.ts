@@ -12,6 +12,7 @@ import {
   UpdateTrainingSeriesDtoSchema,
 } from "../../contracts/trainings.js";
 import { PutConvocationDraftDtoSchema, PutLaundryDtoSchema } from "../../contracts/convocations.js";
+import { RemindBodyDtoSchema } from "../../contracts/reminders.js";
 import { assignLaundry, laundrySuggestions, removeLaundry } from "../convocations/laundry.js";
 import { matchTeamLife, openAvailability, remindNoResponse, previewConvocation, saveDraft, sendConvocation } from "../convocations/service.js";
 import { actorFromAccount } from "./actor.js";
@@ -102,7 +103,10 @@ trainingsRouter.get("/planning", ...guard, async (c) => {
 
 trainingsRouter.get("/matches/:matchId", ...guard, async (c) => c.json(await matchTeamLife(await ctxOf(c), param(c, "matchId"))));
 trainingsRouter.post("/matches/:matchId/availability/open", ...guard, async (c) => c.json(await openAvailability(await ctxOf(c), param(c, "matchId"))));
-trainingsRouter.post("/matches/:matchId/remind", ...guard, async (c) => c.json(await remindNoResponse(await ctxOf(c), param(c, "matchId"))));
+trainingsRouter.post("/matches/:matchId/remind", ...guard, async (c) => {
+  const ctx = await ctxOf(c);
+  return c.json(await remindNoResponse(ctx, param(c, "matchId"), (await parse(RemindBodyDtoSchema, c)).message));
+});
 trainingsRouter.put("/matches/:matchId/convocation/draft", ...guard, async (c) => {
   const body = await parse(PutConvocationDraftDtoSchema, c);
   return c.json(await saveDraft(await ctxOf(c), param(c, "matchId"), body));

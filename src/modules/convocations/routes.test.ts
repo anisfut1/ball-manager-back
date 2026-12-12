@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildFakeClubSupabase, makeFakeClubSupabaseState, type FakeClubSupabaseState, type FakeLicencieRow, type FakeMatchRow } from "../../test-support/fake-club-supabase.js";
 import { hashPublicToken } from "../public-tables/token.js";
+import * as pushService from "../push/service.js";
 
 /**
  * Vie d'équipe — Lot 2 : disponibilités des matchs et convocations (retour
@@ -324,5 +325,115 @@ describe("Relance des sans réponse (retour du club, 2026-10-10)", () => {
     const none = await club(`/matches/${AWAY}/remind`, { method: "POST" });
     expect(none.status).toBe(409);
     expect((await json<{ error: { code: string } }>(none)).error.code).toBe("NOTHING_TO_REMIND");
+  });
+});
+
+describe("Relances de match : historique et garde-fous (module reminders)", () => {
+  const { setPushSenderFactoryForTests } = pushService;
+  const H = 3_600_000;
+  const BASE = new Date("2026-10-05T08:00:00.000Z");
+  const at = (hours: number) => new Date(BASE.getTime() + hours * H);
+  const outbox = () => state.notificationOutbox as { kind: string; dedupe_key: string; licencie_ids: string[]; title: string; body: string; path: string }[];
+  type Reminders = { used: number; max: number; nextAllowedAt: string | null; history: { id: string; at: string; automatic: boolean; by: { kind: string; firstName: string | null } | null; count: number; message: string | null }[] };
+  type Life = { availability: { remindedAt: string | null; reminders: Reminders }; convocation: null | { remindedAt: string | null; reminders: Reminders } };
+  const remind = (body: Record<string, unknown> = {}) => club(`/matches/${AWAY}/remind`, { method: "POST", body });
+
+  beforeEach(() => {
+    setPushSenderFactoryForTests(() => ({ send: async () => ({ ok: true }), close: () => {} }));
+  });
+  afterEach(() => setPushSenderFactoryForTests(() => null));
+
+  it("disponibilités : ligne d'historique, reminded_at écrit dans la même opération, notification générique, badge inchangé", async () => {
+    await club(`/matches/${AWAY}/availability/open`, { method: "POST" });
+    await pub(`/matches/${AWAY}/availability/response`, { method: "PUT", token: "token-sarah", body: { response: "AVAILABLE" } });
+    const view = await json<Life>(await remind({ message: "  MESSAGE-SENTINELLE  " }));
+
+    const request = state.availabilityRequests[0]!;
+    expect(request.reminded_at).toBe(BASE.toISOString());
+    expect(state.responseReminders).toHaveLength(1);
+    const row = state.responseReminders[0]!;
+    expect(row).toMatchObject({ subject_type: "match_availability", subject_id: request.id, team_id: U15F, automatic: false, sent_by_user_id: "coach-u15", message: "MESSAGE-SENTINELLE", created_at: BASE.toISOString() });
+    expect([...(row.licencie_ids as string[])].sort()).toEqual([ID.lina, ID.emma].sort());
+
+    const [notification] = outbox().filter((n) => n.kind === "RESPONSE_REMINDER");
+    expect(notification).toMatchObject({ dedupe_key: `reminder:${row.id}`, title: "Réponse attendue", body: "Le coach attend ta réponse pour un prochain match." });
+    expect(JSON.stringify(outbox())).not.toContain("MESSAGE-SENTINELLE");
+
+    expect(view.availability.reminders).toMatchObject({ used: 1, max: 3, nextAllowedAt: at(12).toISOString() });
+    expect(view.availability.reminders.history[0]).toMatchObject({ automatic: false, count: 2, message: "MESSAGE-SENTINELLE", by: { kind: "user" } });
+    const lina = await json<Home>(await pub("/action-center", { method: "POST", body: { tokens: ["token-lina"] } }));
+    expect(lina.actions.find((a) => a.type === "MATCH_AVAILABILITY")?.reminded).toBe(true);
+  });
+
+  it("12 h minimum (409 REMIND_TOO_SOON + nextAllowedAt, badge intact), 3 au plus (REMIND_LIMIT_REACHED)", async () => {
+    await club(`/matches/${AWAY}/availability/open`, { method: "POST" });
+    expect((await remind()).status).toBe(200);
+    vi.setSystemTime(at(5));
+    const early = await remind();
+    expect(early.status).toBe(409);
+    expect(await early.json()).toMatchObject({ error: { code: "REMIND_TOO_SOON", details: { nextAllowedAt: at(12).toISOString() } } });
+    // Le refus ne déplace pas le badge.
+    expect(state.availabilityRequests[0]!.reminded_at).toBe(BASE.toISOString());
+    expect(state.responseReminders).toHaveLength(1);
+
+    vi.setSystemTime(at(12));
+    expect((await remind()).status).toBe(200);
+    vi.setSystemTime(at(24));
+    expect((await remind()).status).toBe(200);
+    vi.setSystemTime(at(40));
+    const fourth = await remind();
+    expect(fourth.status).toBe(409);
+    expect((await json<{ error: { code: string } }>(fourth)).error.code).toBe("REMIND_LIMIT_REACHED");
+    expect(state.availabilityRequests[0]!.reminded_at).toBe(at(24).toISOString());
+    expect(outbox().filter((n) => n.kind === "RESPONSE_REMINDER")).toHaveLength(3);
+  });
+
+  it("convocation : sujet match_convocation ; un nouvel envoi remet le compteur à zéro (since)", async () => {
+    await prepareAway([ID.sarah, ID.lina]);
+    await club(`/matches/${AWAY}/convocation/send`, { method: "POST" });
+    const first = await json<Life>(await remind());
+    const convocation = state.convocations[0]!;
+    expect(state.responseReminders[0]).toMatchObject({ subject_type: "match_convocation", subject_id: convocation.id, team_id: U15F });
+    expect(convocation.reminded_at).toBe(BASE.toISOString());
+    expect(first.convocation!.reminders.used).toBe(1);
+    expect(outbox().find((n) => n.dedupe_key === `reminder:${state.responseReminders[0]!.id}`)?.path).toContain("convocation");
+    expect((await remind()).status).toBe(409);
+
+    // Mise à jour envoyée 1 h plus tard : la relance précédente ne compte plus, on peut relancer tout de suite.
+    vi.setSystemTime(at(1));
+    await club(`/matches/${AWAY}/convocation/draft`, { method: "PUT", body: { meetingAt: "2026-10-10T14:00:00.000Z" } });
+    const resent = await json<Life>(await club(`/matches/${AWAY}/convocation/send`, { method: "POST" }));
+    expect(resent.convocation!.remindedAt).toBeNull();
+    expect(resent.convocation!.reminders).toEqual({ used: 0, max: 3, nextAllowedAt: null, history: [] });
+    vi.setSystemTime(at(2));
+    const again = await json<Life>(await remind());
+    expect(again.convocation!.reminders.used).toBe(1);
+    expect(state.responseReminders).toHaveLength(2);
+  });
+
+  it("le DTO porte `reminders` dans les deux blocs, vide au départ", async () => {
+    await club(`/matches/${AWAY}/availability/open`, { method: "POST" });
+    const view = await json<Life>(await club(`/matches/${AWAY}`));
+    expect(view.availability.reminders).toEqual({ used: 0, max: 3, nextAllowedAt: null, history: [] });
+    expect(view.convocation).toBeNull();
+    const before = await json<Life>(await club(`/matches/${AWAY}`));
+    expect(Object.keys(before.availability)).toEqual(expect.arrayContaining(["openedAt", "remindedAt", "counts", "roster", "reminders"]));
+  });
+
+  it("espace public : le coach relance avec un message ; l'historique n'expose que son prénom", async () => {
+    await club(`/matches/${AWAY}/availability/open`, { method: "POST" });
+    const res = await pub(`/matches/${AWAY}/remind`, { method: "POST", token: "token-coach", body: { message: "MESSAGE-SENTINELLE" } });
+    expect(res.status).toBe(200);
+    expect(state.responseReminders[0]).toMatchObject({ sent_by_user_id: null, sent_by_licencie_id: ID.coach, message: "MESSAGE-SENTINELLE" });
+    const text = await res.text();
+    expect(text).toContain('"by":{"kind":"licencie","firstName":"Claire"}');
+    expect(JSON.stringify(outbox())).not.toContain("MESSAGE-SENTINELLE");
+    expect((await pub(`/matches/${AWAY}/remind`, { method: "POST", token: "token-lina", body: {} })).status).toBe(403);
+  });
+
+  it("message de plus de 300 caractères refusé (400), aucune ligne écrite", async () => {
+    await club(`/matches/${AWAY}/availability/open`, { method: "POST" });
+    expect((await remind({ message: "x".repeat(301) })).status).toBe(400);
+    expect(state.responseReminders).toHaveLength(0);
   });
 });

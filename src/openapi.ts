@@ -144,6 +144,7 @@ import {
   UpdateTrainingOccurrenceDtoSchema,
   UpdateTrainingSeriesDtoSchema,
 } from "./contracts/trainings.js";
+import { RemindBodyDtoSchema } from "./contracts/reminders.js";
 import {
   CreatePollDtoSchema,
   PollAudiencePreviewDtoSchema,
@@ -1387,7 +1388,7 @@ for (const space of ["club", "public"] as const) {
   const params = space === "club" ? tlMatchParams : pubTlMatchParams;
   registry.registerPath({ method: "get", path: `${base}/matches/{matchId}`, security, request: { params, ...auth }, responses: { 200: jsonResponse("Disponibilités et convocation du match (coach / admin)", MatchTeamLifeDtoSchema), ...errorResponses } });
   registry.registerPath({ method: "post", path: `${base}/matches/{matchId}/availability/open`, security, request: { params, ...auth }, responses: { 200: jsonResponse("Disponibilités demandées (aucune convocation créée)", MatchTeamLifeDtoSchema), ...errorResponses, ...validationResponses } });
-  registry.registerPath({ method: "post", path: `${base}/matches/{matchId}/remind`, security, request: { params, ...auth }, responses: { 200: jsonResponse("Relance des sans réponse (affichée sur la Home des familles concernées)", MatchTeamLifeDtoSchema), ...errorResponses } });
+  registry.registerPath({ method: "post", path: `${base}/matches/{matchId}/remind`, security, request: { params, ...auth, body: { content: { "application/json": { schema: RemindBodyDtoSchema } } } }, responses: { 200: jsonResponse("Relance des sans réponse (affichée sur la Home des familles concernées) ; `availability.reminders` / `convocation.reminders` portent l'historique", MatchTeamLifeDtoSchema), ...errorResponses, 409: jsonResponse("NOTHING_TO_REMIND, MATCH_CLOSED, REMIND_TOO_SOON (`error.details.nextAllowedAt`) ou REMIND_LIMIT_REACHED", ErrorEnvelopeSchema) } });
   registry.registerPath({ method: "put", path: `${base}/matches/{matchId}/convocation/draft`, security, request: { params, ...auth, body: jsonBody(PutConvocationDraftDtoSchema) }, responses: { 200: jsonResponse("Brouillon enregistré (jamais visible des familles)", MatchTeamLifeDtoSchema), ...errorResponses, ...validationResponses } });
   registry.registerPath({ method: "post", path: `${base}/matches/{matchId}/convocation/preview`, security, request: { params, ...auth }, responses: { 200: jsonResponse("Aperçu : ce que recevront un parent et un joueur", ConvocationPreviewDtoSchema), ...errorResponses } });
   registry.registerPath({ method: "post", path: `${base}/matches/{matchId}/convocation/send`, security, request: { params, ...auth }, responses: { 200: jsonResponse("Convocation envoyée (ou mise à jour envoyée)", MatchTeamLifeDtoSchema), ...errorResponses, ...validationResponses } });

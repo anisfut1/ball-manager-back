@@ -188,7 +188,7 @@ Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits v
 | DELETE | `/v1/clubs/:clubId/team-life/matches/:matchId/laundry` | Compte connecté | Affectation retirée |
 | PUT | `/v1/clubs/:clubId/team-life/matches/:matchId/laundry` | Compte connecté | Lavage attribué par le coach |
 | GET | `/v1/clubs/:clubId/team-life/matches/:matchId/laundry/suggestions` | Compte connecté | Suggestions (lecture seule, aucune affectation créée) |
-| POST | `/v1/clubs/:clubId/team-life/matches/:matchId/remind` | Compte connecté | Relance des sans réponse (affichée sur la Home des familles concernées) |
+| POST | `/v1/clubs/:clubId/team-life/matches/:matchId/remind` | Compte connecté | Relance des sans réponse (affichée sur la Home des familles concernées) ; `availability.reminders` / `convocation.reminders` portent l'historique |
 | GET | `/v1/clubs/:clubId/team-life/planning` | Compte connecté | Planning : matchs FFBB + entraînements |
 | GET | `/v1/clubs/:clubId/team-life/teams/:teamId/overview` | Compte connecté | Vue d'ensemble de l'équipe (prochain match, entraînement, effectif) |
 | GET | `/v1/clubs/:clubId/team-life/teams/:teamId/training-series` | Compte connecté | Créneaux d'entraînement en cours de l'équipe |
@@ -443,7 +443,7 @@ Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits v
 | PUT | `/v1/public/clubs/:clubSlug/team-life/matches/:matchId/laundry` | Public (lien perso si action) | Lavage attribué par le coach |
 | POST | `/v1/public/clubs/:clubSlug/team-life/matches/:matchId/laundry/seen` | Public (lien perso si action) | « J'ai vu » (licencié désigné) |
 | GET | `/v1/public/clubs/:clubSlug/team-life/matches/:matchId/laundry/suggestions` | Public (lien perso si action) | Suggestions (lecture seule, aucune affectation créée) |
-| POST | `/v1/public/clubs/:clubSlug/team-life/matches/:matchId/remind` | Public (lien perso si action) | Relance des sans réponse (affichée sur la Home des familles concernées) |
+| POST | `/v1/public/clubs/:clubSlug/team-life/matches/:matchId/remind` | Public (lien perso si action) | Relance des sans réponse (affichée sur la Home des familles concernées) ; `availability.reminders` / `convocation.reminders` portent l'historique |
 | POST | `/v1/public/clubs/:clubSlug/team-life/planning` | Public (lien perso si action) | Planning des équipes de l'appareil |
 | GET | `/v1/public/clubs/:clubSlug/team-life/teams/:teamId/overview` | Public (lien perso si action) | Vue d'ensemble (joueurs de l'équipe, coach / admin) |
 | GET | `/v1/public/clubs/:clubSlug/team-life/teams/:teamId/training-series` | Public (lien perso si action) | Créneaux d'entraînement en cours de l'équipe |

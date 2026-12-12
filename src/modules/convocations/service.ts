@@ -17,6 +17,7 @@ import { laundryDutiesFor, laundryOf } from "./laundry.js";
 import { notify } from "../push/service.js";
 import { notifyConvocationDeclined } from "../push/hooks.js";
 import { paths } from "../../links/links.js";
+import { EMPTY_REMINDER_STATUS, recordReminder, reminderDedupeKey, reminderStatus } from "../reminders/service.js";
 
 /**
  * Vie d'équipe — Lot 2 : disponibilités des matchs et convocations (voir
@@ -254,6 +255,7 @@ export async function matchTeamLife(ctx: TrainingCtx, matchId: string): Promise<
       sent: convocation.revision > 0 && convocation.match_snapshot ? { meetingAt: convocation.meeting_at, meetingPoint: convocation.meeting_point, coachMessage: convocation.coach_message, matchSnapshot: convocation.match_snapshot } : null,
       hasUnsentChanges,
       remindedAt: remindedSince(convocation.reminded_at, convocation.sent_at),
+      reminders: await reminderStatus(ctx.db, { clubId: ctx.clubId, subjectType: "match_convocation", subjectId: convocation.id, since: convocation.sent_at }),
       matchChanges: convocation.revision > 0 ? matchChangesSince(convocation.match_snapshot, dto) : [],
       counts: convocationCounts(recipients),
       recipients: recipients
@@ -279,6 +281,7 @@ export async function matchTeamLife(ctx: TrainingCtx, matchId: string): Promise<
     availability: {
       openedAt: request?.opened_at ?? null,
       remindedAt: request?.reminded_at ?? null,
+      reminders: request ? await reminderStatus(ctx.db, { clubId: ctx.clubId, subjectType: "match_availability", subjectId: request.id }) : EMPTY_REMINDER_STATUS,
       counts: availabilityCounts(people.map((l) => l.id), new Map([...responses].map(([id, r]) => [id, r.response]))),
       roster: availabilityRoster,
     },
@@ -318,35 +321,48 @@ function remindedSince(remindedAt: string | null | undefined, sentAt: string | n
 /**
  * Relance en un clic des « sans réponse » (retour du club, 2026-10-10) :
  * convocation envoyée → les « en attente » ; sinon disponibilités demandées
- * → les sans réponse. Marque la relance (Home des familles concernées :
- * « Le coach attend ta réponse ») — aucun email / SMS / push en V1.
+ * → les sans réponse. Passe par le module `reminders` (12 h minimum, 3 au
+ * plus, historique) puis marque la relance (`reminded_at`, lu par la Home des
+ * familles : « Le coach attend ta réponse ») et envoie une notification
+ * (`RESPONSE_REMINDER`, texte sans nom ni message libre : écran verrouillé).
  */
-export async function remindNoResponse(ctx: TrainingCtx, matchId: string): Promise<MatchTeamLifeDto> {
+export async function remindNoResponse(ctx: TrainingCtx, matchId: string, message?: string | null): Promise<MatchTeamLifeDto> {
   const match = await loadMatch(ctx, matchId);
   requireManage(ctx, match.team_id);
   if (isMatchClosed(match)) throw conflict("Ce match est passé, annulé ou reporté.", "MATCH_CLOSED");
   const current = await matchTeamLife(ctx, matchId);
-  const now = new Date().toISOString();
+  const now = new Date();
+  const convocationSent = Boolean(current.convocation?.sent);
   let waiting: string[];
+  let subject: { subjectType: "match_convocation" | "match_availability"; subjectId: string; since?: string | null };
   if (current.convocation?.sent) {
     if (current.convocation.counts.pending === 0) throw conflict("Tous les convoqués ont déjà répondu.", "NOTHING_TO_REMIND");
-    await ctx.db.from("match_convocations").update({ reminded_at: now }).eq("club_id", ctx.clubId).eq("id", current.convocation.id);
     waiting = current.convocation.recipients.filter((r) => r.response === "PENDING").map((r) => r.licencie.id);
+    // `since` : un nouvel envoi remet le compteur à zéro.
+    subject = { subjectType: "match_convocation", subjectId: current.convocation.id, since: current.convocation.sentAt };
   } else if (current.availability.openedAt) {
     if (current.availability.counts.noResponse === 0) throw conflict("Tout le monde a déjà répondu.", "NOTHING_TO_REMIND");
-    await ctx.db.from("match_availability_requests").update({ reminded_at: now }).eq("club_id", ctx.clubId).eq("match_id", match.id).eq("team_id", match.team_id);
+    const request = await availabilityRequest(ctx, match.id, match.team_id);
     waiting = current.availability.roster.filter((r) => !r.response).map((r) => r.licencie.id);
+    subject = { subjectType: "match_availability", subjectId: request!.id };
   } else {
     throw conflict("Aucune demande en cours : demande d'abord les disponibilités.", "NOTHING_TO_REMIND");
   }
+
+  // Vérifie les limites AVANT de toucher `reminded_at` : un 409 ne déplace pas le badge.
+  const reminder = await recordReminder(ctx.db, { clubId: ctx.clubId, ...subject, teamId: match.team_id, licencieIds: waiting, sentByUserId: ctx.actor.userId, sentByLicencieId: ctx.actor.licencieId, message, now });
+  const stamp = now.toISOString();
+  if (convocationSent) await ctx.db.from("match_convocations").update({ reminded_at: stamp }).eq("club_id", ctx.clubId).eq("id", subject.subjectId);
+  else await ctx.db.from("match_availability_requests").update({ reminded_at: stamp }).eq("club_id", ctx.clubId).eq("match_id", match.id).eq("team_id", match.team_id);
+
   await notify(ctx.db, {
     clubId: ctx.clubId,
     kind: "RESPONSE_REMINDER",
-    dedupeKey: `reminder:${match.id}:${match.team_id}:${now}`,
+    dedupeKey: reminderDedupeKey(reminder.id),
     licencieIds: waiting,
     title: "Réponse attendue",
     body: "Le coach attend ta réponse pour un prochain match.",
-    path: (slug) => (current.convocation?.sent ? paths.convocation(slug, match.id) : paths.match(slug, match.id)),
+    path: (slug) => (convocationSent ? paths.convocation(slug, match.id) : paths.match(slug, match.id)),
   });
   return matchTeamLife(ctx, matchId);
 }
