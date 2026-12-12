@@ -3,6 +3,8 @@ import { paths } from "../../links/links.js";
 import { logError } from "../../logger.js";
 import { localDateKey, localTimeKey, zonedWallClock } from "../../util/timezone.js";
 import { staffLicencieIds } from "./hooks.js";
+import { fetchAll, POLL_REMINDER_BODY, POLL_REMINDER_TITLE } from "../polls/service.js";
+import { recordReminder, reminderBlock, reminderStatus, type ReminderSubjectType } from "../reminders/service.js";
 import { awaitingTrainingResponse } from "../reminders/training.js";
 import { notify, type NotificationInput } from "./service.js";
 
@@ -15,6 +17,11 @@ import { notify, type NotificationInput } from "./service.js";
  *
  * Textes sans nom (écran verrouillé). Jamais pour un match ou une séance
  * annulé, ni passé.
+ *
+ * Les rappels de réponse (sondage, convocation, entraînement) partagent les
+ * limites des relances manuelles (module `reminders`) : jamais deux relances
+ * à moins de 12 h d'intervalle, 3 au plus par sujet, automatiques comprises.
+ * Quand l'un part, il laisse une ligne `automatic = true` dans l'historique.
  */
 
 const HOUR = 3_600_000;
@@ -29,6 +36,7 @@ export const REMINDER_WINDOWS = {
   matchEve: { max: 24, min: 2 },
   tableEve: { max: 24, min: 3 },
   tableSoon: { max: 2.25, min: 0.5 },
+  pollClosing: { max: 48, min: 2 },
   trainingResponse: { max: 24, min: 3 },
   trainingSoon: { max: 3, min: 0.75 },
 } as const;
@@ -78,7 +86,14 @@ interface OccurrenceRow {
   starts_at: string;
 }
 
-type Planned = Omit<NotificationInput, "clubId">;
+/** Sujet d'une relance : son historique décide si le rappel part, et reçoit une ligne quand il part. */
+interface PlannedSubject {
+  subjectType: ReminderSubjectType;
+  subjectId: string;
+  teamId?: string | null;
+  since?: string | null;
+}
+type Planned = Omit<NotificationInput, "clubId"> & { subject?: PlannedSubject };
 
 async function matchReminders(db: DbClient, club: { id: string; timezone: string }, now: Date): Promise<Planned[]> {
   const horizon = new Date(now.getTime() + 48 * HOUR).toISOString();
@@ -116,6 +131,7 @@ async function matchReminders(db: DbClient, club: { id: string; timezone: string
           title: "Convocation sans réponse",
           body: "Tu n'as pas encore répondu à ta convocation. Confirme ta présence.",
           path: (slug) => paths.convocation(slug, match.id),
+          subject: { subjectType: "match_convocation", subjectId: convocation.id, teamId: match.team_id, since: convocation.sent_at },
         });
       }
     }
@@ -197,6 +213,7 @@ async function trainingReminders(db: DbClient, club: { id: string; timezone: str
         title: "Présent ou absent ?",
         body: `Entraînement ${when} : indique au coach si tu seras là.`,
         path,
+        subject: { subjectType: "training", subjectId: occurrence.id, teamId: occurrence.team_id },
       });
     }
     if (within(occurrence.starts_at, now, REMINDER_WINDOWS.trainingSoon)) {
@@ -213,6 +230,29 @@ async function trainingReminders(db: DbClient, club: { id: string; timezone: str
   return out;
 }
 
+/** Sondages ouverts qui se terminent bientôt : relance des joignables sans réponse (si l'admin n'a pas désactivé `auto_remind`). */
+async function pollReminders(db: DbClient, club: { id: string; timezone: string }, now: Date): Promise<Planned[]> {
+  const horizon = new Date(now.getTime() + REMINDER_WINDOWS.pollClosing.max * HOUR).toISOString();
+  const { data: pollRows } = await db.from("club_polls").select("id, status, auto_remind, closes_at").eq("club_id", club.id).eq("status", "sent").eq("auto_remind", true).gt("closes_at", now.toISOString()).lte("closes_at", horizon);
+  const polls = ((pollRows ?? []) as { id: string; status: string; auto_remind: boolean; closes_at: string }[]).filter((p) => p.status === "sent" && p.auto_remind && within(p.closes_at, now, REMINDER_WINDOWS.pollClosing));
+  if (polls.length === 0) return [];
+  const pollIds = polls.map((p) => p.id);
+  const [recipients, responses] = await Promise.all([
+    fetchAll((from, to) => db.from("club_poll_recipients").select("poll_id, licencie_id, reachable").eq("club_id", club.id).in("poll_id", pollIds).order("licencie_id").range(from, to), "Destinataires"),
+    fetchAll((from, to) => db.from("club_poll_responses").select("poll_id, licencie_id").eq("club_id", club.id).in("poll_id", pollIds).order("licencie_id").range(from, to), "Réponses"),
+  ]);
+  const answered = new Set(responses.map((r) => `${r.poll_id}:${r.licencie_id}`));
+  return polls.map((poll) => ({
+    kind: "POLL_REMINDER" as const,
+    dedupeKey: `poll-auto:${poll.id}`,
+    licencieIds: recipients.filter((r) => r.poll_id === poll.id && r.reachable && !answered.has(`${poll.id}:${r.licencie_id}`)).map((r) => r.licencie_id),
+    title: POLL_REMINDER_TITLE,
+    body: POLL_REMINDER_BODY,
+    path: (slug: string) => paths.poll(slug, poll.id),
+    subject: { subjectType: "club_poll" as const, subjectId: poll.id },
+  }));
+}
+
 /** Un passage : calcule les rappels dus de chaque club actif et met en file ceux qui n'y sont pas déjà. */
 export async function runReminders(db: DbClient, options: { now?: Date } = {}): Promise<{ clubs: number; queued: number }> {
   const now = options.now ?? new Date();
@@ -222,13 +262,19 @@ export async function runReminders(db: DbClient, options: { now?: Date } = {}): 
   for (const club of clubs) {
     try {
       if (isQuietHour(now, club.timezone)) continue;
-      const planned = [...(await matchReminders(db, club, now)), ...(await trainingReminders(db, club, now))].filter((p) => p.licencieIds.length > 0);
+      const planned = [...(await matchReminders(db, club, now)), ...(await trainingReminders(db, club, now)), ...(await pollReminders(db, club, now))].filter((p) => p.licencieIds.length > 0);
       if (planned.length === 0) continue;
       // Déjà en file ou déjà envoyé : rien à refaire (et pas de connexion APNs ouverte pour rien).
       const { data: known } = await db.from("notification_outbox").select("dedupe_key").in("dedupe_key", planned.map((p) => p.dedupeKey));
       const seen = new Set(((known ?? []) as { dedupe_key: string }[]).map((k) => k.dedupe_key));
-      for (const item of planned) {
+      for (const { subject, ...item } of planned) {
         if (seen.has(item.dedupeKey)) continue;
+        if (subject) {
+          // Après le contrôle d'idempotence : une relance récente (manuelle ou non) ou le quota atteint font sauter le rappel.
+          const key = { clubId: club.id, subjectType: subject.subjectType, subjectId: subject.subjectId, since: subject.since };
+          if (reminderBlock(await reminderStatus(db, key, now), now)) continue;
+          await recordReminder(db, { ...key, teamId: subject.teamId, automatic: true, licencieIds: item.licencieIds, now });
+        }
         await notify(db, { ...item, clubId: club.id });
         queued += 1;
       }
