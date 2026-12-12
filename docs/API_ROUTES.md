@@ -1,7 +1,7 @@
 # Inventaire des routes de l'API
 
 > Fichier **généré** par `npm run docs:routes` (ops/docs/generate-routes-doc.ts) — ne pas modifier à la main.
-> 245 routes montées dans le code, 237 décrites dans le contrat OpenAPI (`/openapi.json`, `/docs`).
+> 251 routes montées dans le code, 243 décrites dans le contrat OpenAPI (`/openapi.json`, `/docs`).
 
 Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits vérifiés par club ; **Public** = sans compte ; **Public (lien perso si action)** = lecture libre, écriture avec le jeton du lien personnel ; **Secret cron** = `CRON_SECRET`.
 
@@ -144,7 +144,7 @@ Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits v
 
 | Méthode | Route | Accès | Description |
 |---|---|---|---|
-| GET | `/v1/clubs/:clubId/polls` | Compte connecté | Sondages du club |
+| GET | `/v1/clubs/:clubId/polls` | Compte connecté | Sondages du club (ou d'équipe avec `?scope=team`) |
 | POST | `/v1/clubs/:clubId/polls` | Compte connecté | Brouillon créé |
 | DELETE | `/v1/clubs/:clubId/polls/:pollId` | Compte connecté | Brouillon supprimé |
 | GET | `/v1/clubs/:clubId/polls/:pollId` | Compte connecté | Sondage |
@@ -459,6 +459,17 @@ Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits v
 | POST | `/v1/public/clubs/:clubSlug/team-life/trainings/:occurrenceId/remind` | Public (lien perso si action) | Joueurs sans réponse relancés ; historique à jour |
 | PUT | `/v1/public/clubs/:clubSlug/team-life/trainings/:occurrenceId/response` | Public (lien perso si action) | Réponse enregistrée pour le licencié du lien |
 | POST | `/v1/public/clubs/:clubSlug/team-life/trainings/:occurrenceId/restore` | Public (lien perso si action) | Séance rétablie |
+
+## Public — team-polls
+
+| Méthode | Route | Accès | Description |
+|---|---|---|---|
+| POST | `/v1/public/clubs/:clubSlug/team-polls` | Public (lien perso si action) | Sondage d'équipe créé ET envoyé (destinataires figés : joueurs des équipes, hors coachs de l'équipe) |
+| POST | `/v1/public/clubs/:clubSlug/team-polls/:pollId/close` | Public (lien perso si action) | Sondage clos |
+| POST | `/v1/public/clubs/:clubSlug/team-polls/:pollId/recipients` | Public (lien perso si action) | Destinataires, paginés (même contrat que l'admin ; ni e-mail, ni téléphone, ni licence) |
+| POST | `/v1/public/clubs/:clubSlug/team-polls/:pollId/remind` | Public (lien perso si action) | Joignables sans réponse relancés ; historique à jour (même contrat que l'admin) |
+| POST | `/v1/public/clubs/:clubSlug/team-polls/:pollId/results` | Public (lien perso si action) | Résultats (même contrat que l'admin) |
+| POST | `/v1/public/clubs/:clubSlug/team-polls/list` | Public (lien perso si action) | Sondages d'équipe gérés : ouverts d'abord, puis clos depuis moins de 30 jours |
 
 ## Public — teams
 

@@ -161,6 +161,12 @@ import {
   PollRespondDtoSchema,
   PollResultsDtoSchema,
   UpdatePollDtoSchema,
+  CreateTeamPollDtoSchema,
+  TeamPollListDtoSchema,
+  TeamPollRecipientsRequestDtoSchema,
+  TeamPollRemindDtoSchema,
+  TeamPollRequestDtoSchema,
+  TeamPollResultsRequestDtoSchema,
 } from "./contracts/polls.js";
 import { CoachTaskHistoryDtoSchema, CoachTaskListDtoSchema, CoachTaskWeekDtoSchema, CreateCoachTaskDtoSchema, MyCoachChecklistDtoSchema, UpdateCoachTaskDtoSchema } from "./contracts/coach-tasks.js";
 import {
@@ -1523,7 +1529,7 @@ registry.registerPath({ method: "post", path: "/v1/public/clubs/{clubSlug}/team-
     q: z.string().optional(),
   });
   registry.registerPath({ method: "get", path: `${base}/categories`, security: bearerAuth, request: { params: clubIdParam }, responses: { 200: jsonResponse("Catégories ayant au moins un licencié actif", PollCategoryListDtoSchema), ...errorResponses, ...manager } });
-  registry.registerPath({ method: "get", path: base, security: bearerAuth, request: { params: clubIdParam }, responses: { 200: jsonResponse("Sondages du club", PollListDtoSchema), ...errorResponses, ...manager } });
+  registry.registerPath({ method: "get", path: base, security: bearerAuth, request: { params: clubIdParam, query: z.object({ scope: z.enum(["club", "team"]).optional().openapi({ description: "`club` (défaut : comportement historique) ou `team` (sondages d'équipe, avec `teams`). Autre valeur : 400 INVALID_SCOPE." }) }) }, responses: { 200: jsonResponse("Sondages du club (ou d'équipe avec `?scope=team`)", PollListDtoSchema), ...errorResponses, ...manager } });
   registry.registerPath({ method: "post", path: base, security: bearerAuth, request: { params: clubIdParam, ...body(CreatePollDtoSchema) }, responses: { 201: jsonResponse("Brouillon créé", PollDtoSchema), ...errorResponses, ...manager, ...validationResponses } });
   registry.registerPath({ method: "post", path: `${base}/audience-preview`, security: bearerAuth, request: { params: clubIdParam, ...body(PollAudiencePreviewRequestDtoSchema) }, responses: { 200: jsonResponse("Effectifs de l'audience", PollAudiencePreviewDtoSchema), ...errorResponses, ...manager, ...validationResponses } });
   registry.registerPath({ method: "get", path: `${base}/{pollId}`, security: bearerAuth, request: { params: pollParams }, responses: { 200: jsonResponse("Sondage", PollDtoSchema), ...errorResponses, ...manager } });
@@ -1585,6 +1591,42 @@ registry.registerPath({ method: "post", path: "/v1/public/clubs/{clubSlug}/team-
       409: jsonResponse("Sondage clos (POLL_CLOSED)", ErrorEnvelopeSchema),
     },
   });
+}
+
+// ─── Sondages d'équipe (espace coach) ───────────────────────────────────────
+{
+  const body = (schema: z.ZodTypeAny) => ({ body: { content: { "application/json": { schema } } } });
+  const base = "/v1/public/clubs/{clubSlug}/team-polls";
+  registry.registerPath({
+    method: "post",
+    path: base,
+    request: { params: clubSlugParam, ...body(CreateTeamPollDtoSchema) },
+    responses: {
+      200: jsonResponse("Sondage d'équipe créé ET envoyé (destinataires figés : joueurs des équipes, hors coachs de l'équipe)", PollDtoSchema),
+      ...errorResponses,
+      ...validationResponses,
+      403: jsonResponse("L'appelant ne gère pas toutes les équipes (NOT_TEAM_COACH)", ErrorEnvelopeSchema),
+      409: jsonResponse("POLL_EMPTY_AUDIENCE (aucun joignable) ou TOO_MANY_OPEN_TEAM_POLLS (5 sondages d'équipe ouverts au plus par équipe)", ErrorEnvelopeSchema),
+    },
+  });
+  const pollParams = clubSlugParam.extend({ pollId: z.string().uuid() });
+  const notFoundPoll = { 404: jsonResponse("Sondage introuvable, d'un autre club, du club entier ou d'équipes que l'appelant ne gère pas toutes (POLL_NOT_FOUND, même réponse dans tous les cas)", ErrorEnvelopeSchema) };
+  registry.registerPath({ method: "post", path: `${base}/list`, request: { params: clubSlugParam, ...body(TeamPollRequestDtoSchema) }, responses: { 200: jsonResponse("Sondages d'équipe gérés : ouverts d'abord, puis clos depuis moins de 30 jours", TeamPollListDtoSchema), ...errorResponses, ...validationResponses } });
+  registry.registerPath({ method: "post", path: `${base}/{pollId}/results`, request: { params: pollParams, ...body(TeamPollResultsRequestDtoSchema) }, responses: { 200: jsonResponse("Résultats (même contrat que l'admin)", PollResultsDtoSchema), ...errorResponses, ...validationResponses, ...notFoundPoll } });
+  registry.registerPath({ method: "post", path: `${base}/{pollId}/recipients`, request: { params: pollParams, ...body(TeamPollRecipientsRequestDtoSchema) }, responses: { 200: jsonResponse("Destinataires, paginés (même contrat que l'admin ; ni e-mail, ni téléphone, ni licence)", PollRecipientListDtoSchema), ...errorResponses, ...validationResponses, ...notFoundPoll } });
+  registry.registerPath({
+    method: "post",
+    path: `${base}/{pollId}/remind`,
+    request: { params: pollParams, ...body(TeamPollRemindDtoSchema) },
+    responses: {
+      200: jsonResponse("Joignables sans réponse relancés ; historique à jour (même contrat que l'admin)", PollRemindResultDtoSchema),
+      ...errorResponses,
+      ...validationResponses,
+      ...notFoundPoll,
+      409: jsonResponse("POLL_CLOSED, NOTHING_TO_REMIND, REMIND_TOO_SOON (`error.details.nextAllowedAt`) ou REMIND_LIMIT_REACHED", ErrorEnvelopeSchema),
+    },
+  });
+  registry.registerPath({ method: "post", path: `${base}/{pollId}/close`, request: { params: pollParams, ...body(TeamPollRequestDtoSchema) }, responses: { 200: jsonResponse("Sondage clos", PollDtoSchema), ...errorResponses, ...validationResponses, ...notFoundPoll, 409: jsonResponse("Déjà clos (POLL_ALREADY_CLOSED)", ErrorEnvelopeSchema) } });
 }
 
 export function generateOpenApiDocument() {

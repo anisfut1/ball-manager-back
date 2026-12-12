@@ -1,6 +1,6 @@
 import { Hono, type Context } from "hono";
 import type { AppEnv } from "../../auth/context.js";
-import { forbidden } from "../../api-error.js";
+import { badRequest, forbidden } from "../../api-error.js";
 import { requireAuth, requireClubMembership } from "../../auth/middleware.js";
 import { createServiceSupabaseClient } from "../../db/client.js";
 import { parse } from "../trainings/routes.js";
@@ -46,7 +46,12 @@ function recipientFilter(c: Context<AppEnv>) {
 }
 
 pollsAdminRouter.get("/categories", async (c) => c.json(await listCategories(managerCtx(c)), 200, NO_STORE));
-pollsAdminRouter.get("/", async (c) => c.json(await listPolls(managerCtx(c)), 200, NO_STORE));
+pollsAdminRouter.get("/", async (c) => {
+  const ctx = managerCtx(c);
+  const scope = c.req.query("scope");
+  if (scope !== undefined && scope !== "club" && scope !== "team") throw badRequest("scope doit valoir club ou team.", "INVALID_SCOPE");
+  return c.json(await listPolls(ctx, new Date(), scope), 200, NO_STORE);
+});
 pollsAdminRouter.post("/", async (c) => {
   const ctx = managerCtx(c);
   return c.json(await createDraft(ctx, await parse(CreatePollDtoSchema, c)), 201, NO_STORE);

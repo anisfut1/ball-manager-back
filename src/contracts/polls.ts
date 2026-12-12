@@ -51,6 +51,9 @@ export const PollCategoryListDtoSchema = z.object({ categories: z.array(PollCate
 
 export const PollOptionDtoSchema = z.object({ id: z.string().uuid(), position: z.number().int(), label: z.string() }).openapi("PollOptionDto");
 
+/** Équipe visée par un sondage d'équipe. */
+export const PollTeamDtoSchema = z.object({ id: z.string().uuid(), name: z.string() }).openapi("PollTeamDto");
+
 export const PollDtoSchema = z
   .object({
     id: z.string().uuid(),
@@ -72,6 +75,8 @@ export const PollDtoSchema = z
     /** Effectifs figés à l'envoi (`null` pour un brouillon). */
     targeted: z.number().int().nullable(),
     reachable: z.number().int().nullable(),
+    /** Équipes visées, pour un sondage d'équipe (`scope = 'team'`) seulement. */
+    teams: z.array(PollTeamDtoSchema).optional(),
   })
   .openapi("PollDto");
 export type PollDto = z.infer<typeof PollDtoSchema>;
@@ -223,3 +228,66 @@ export const PollRespondDtoSchema = z
   })
   .openapi("PollRespondDto");
 export type PollRespondDto = z.infer<typeof PollRespondDtoSchema>;
+
+// ─── Sondages d'équipe côté coach (espace public) ───────────────────────────
+
+/** Liens de l'appareil (ou `as:<licencieId>` avec un compte / une session) : même corps que l'accueil. */
+const TeamPollTokensSchema = z.array(z.string().min(1)).min(1).max(8);
+
+/** Corps de `POST …/team-polls` : créer ET envoyer en un geste (pas de brouillon sur mobile). */
+export const CreateTeamPollDtoSchema = CreatePollDtoSchema.omit({ audience: true })
+  .extend({
+    tokens: TeamPollTokensSchema,
+    teamIds: z.array(z.string().uuid()).min(1).max(20).openapi({ description: "Équipes visées ; l'appelant doit toutes les gérer (NOT_TEAM_COACH sinon)." }),
+  })
+  .strict()
+  .openapi("CreateTeamPollDto");
+export type CreateTeamPollDto = z.infer<typeof CreateTeamPollDtoSchema>;
+
+/** Corps de `POST …/team-polls/list` et `…/:pollId/close` : seulement les liens. */
+export const TeamPollRequestDtoSchema = z.object({ tokens: TeamPollTokensSchema }).strict().openapi("TeamPollRequestDto");
+
+const TeamPollCategoriesSchema = z.array(z.string().nullable()).optional().openapi({ description: "Catégories voulues ; `null` = Sans catégorie ; absent = toutes. Inconnue : 400 UNKNOWN_CATEGORY." });
+
+/** Corps de `POST …/team-polls/:pollId/results`. */
+export const TeamPollResultsRequestDtoSchema = z.object({ tokens: TeamPollTokensSchema, categories: TeamPollCategoriesSchema }).strict().openapi("TeamPollResultsRequestDto");
+
+/** Corps de `POST …/team-polls/:pollId/recipients` : mêmes filtres que l'admin, curseur opaque. */
+export const TeamPollRecipientsRequestDtoSchema = z
+  .object({
+    tokens: TeamPollTokensSchema,
+    status: z.string().optional().openapi({ description: "no_response, answered, unreachable ou option:<id>" }),
+    categories: TeamPollCategoriesSchema,
+    q: z.string().max(100).optional(),
+    cursor: z.string().max(20).optional(),
+  })
+  .strict()
+  .openapi("TeamPollRecipientsRequestDto");
+
+/** Une ligne de `POST …/team-polls/list`. Jamais de coordonnées ni de numéro de licence. */
+export const TeamPollSummaryDtoSchema = z
+  .object({
+    id: z.string().uuid(),
+    question: z.string(),
+    answerType: PollAnswerTypeSchema,
+    /** Comme `PollDto` et `PollResultsDto` : `sent` ou `closed` (jamais `draft` ici). */
+    status: PollStatusSchema,
+    /** `sent` et pas encore échu. */
+    open: z.boolean(),
+    closesAt: z.string(),
+    closedAt: z.string().nullable(),
+    sentAt: z.string().nullable(),
+    teams: z.array(PollTeamDtoSchema),
+    targeted: z.number().int(),
+    reachable: z.number().int(),
+    /** Toutes les réponses reçues. */
+    answered: z.number().int(),
+    /** Joignables sans réponse : ceux qu'une relance atteint. */
+    noResponse: z.number().int(),
+  })
+  .openapi("TeamPollSummaryDto");
+export const TeamPollListDtoSchema = z.object({ polls: z.array(TeamPollSummaryDtoSchema) }).openapi("TeamPollListDto");
+export type TeamPollListDto = z.infer<typeof TeamPollListDtoSchema>;
+
+/** Corps de `POST …/team-polls/:pollId/remind` : mêmes champs que l'admin (`PollRemindDto`) plus les liens. */
+export const TeamPollRemindDtoSchema = PollRemindDtoSchema.extend({ tokens: TeamPollTokensSchema }).strict().openapi("TeamPollRemindDto");

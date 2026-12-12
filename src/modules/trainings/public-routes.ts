@@ -215,7 +215,7 @@ async function hasNamesake(db: DbClient, clubId: string, people: Person[]): Prom
 }
 
 /** Droits fusionnés de l'appareil (une famille) : admin si l'un l'est, équipes coachées réunies. */
-function mergedActor(people: Person[]): TrainingActor {
+export function mergedActor(people: Person[]): TrainingActor {
   return {
     isAdmin: people.some((p) => p.actor.isAdmin),
     coachTeamIds: new Set(people.flatMap((p) => p.actor.coachTeamList)),
