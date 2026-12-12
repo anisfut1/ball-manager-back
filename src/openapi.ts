@@ -151,7 +151,10 @@ import {
   PollCategoryListDtoSchema,
   PollDtoSchema,
   PollListDtoSchema,
+  PollPublicDetailDtoSchema,
+  PollPublicRequestDtoSchema,
   PollRecipientListDtoSchema,
+  PollRespondDtoSchema,
   PollResultsDtoSchema,
   UpdatePollDtoSchema,
 } from "./contracts/polls.js";
@@ -1527,6 +1530,32 @@ registry.registerPath({ method: "post", path: "/v1/public/clubs/{clubSlug}/team-
     security: bearerAuth,
     request: { params: pollParams, query: recipientQuery },
     responses: { 200: { description: "CSV (UTF-8 avec BOM) des destinataires et de leurs réponses", content: { "text/csv": { schema: z.string() } } }, ...errorResponses, 403: jsonResponse("Réservé à club_admin (POLL_EXPORT_ADMIN_ONLY)", ErrorEnvelopeSchema), ...validationResponses },
+  });
+}
+
+// ─── Sondages du club (espace licencié) ─────────────────────────────────────
+{
+  const body = (schema: z.ZodTypeAny) => ({ body: { content: { "application/json": { schema } } } });
+  const base = "/v1/public/clubs/{clubSlug}/polls/{pollId}";
+  const params = clubSlugParam.extend({ pollId: z.string().uuid() });
+  const notFoundPoll = { 404: jsonResponse("Sondage introuvable, ou aucune personne suivie n'en est destinataire (POLL_NOT_FOUND, même réponse dans les deux cas)", ErrorEnvelopeSchema) };
+  registry.registerPath({
+    method: "post",
+    path: base,
+    request: { params, ...body(PollPublicRequestDtoSchema) },
+    responses: { 200: jsonResponse("Sondage, personnes suivies destinataires et leur réponse ; résultats si le club les ouvre aux répondants", PollPublicDetailDtoSchema), ...errorResponses, ...validationResponses, ...notFoundPoll },
+  });
+  registry.registerPath({
+    method: "post",
+    path: `${base}/respond`,
+    request: { params, ...body(PollRespondDtoSchema) },
+    responses: {
+      200: jsonResponse("Réponse enregistrée (créée ou modifiée) ; détail à jour", PollPublicDetailDtoSchema),
+      ...errorResponses,
+      ...validationResponses,
+      ...notFoundPoll,
+      409: jsonResponse("Sondage clos (POLL_CLOSED)", ErrorEnvelopeSchema),
+    },
   });
 }
 
