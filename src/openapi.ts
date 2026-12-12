@@ -161,6 +161,7 @@ import {
   PollRespondDtoSchema,
   PollResultsDtoSchema,
   UpdatePollDtoSchema,
+  CreateTeamPollDtoSchema,
 } from "./contracts/polls.js";
 import { CoachTaskHistoryDtoSchema, CoachTaskListDtoSchema, CoachTaskWeekDtoSchema, CreateCoachTaskDtoSchema, MyCoachChecklistDtoSchema, UpdateCoachTaskDtoSchema } from "./contracts/coach-tasks.js";
 import {
@@ -1583,6 +1584,24 @@ registry.registerPath({ method: "post", path: "/v1/public/clubs/{clubSlug}/team-
       ...validationResponses,
       ...notFoundPoll,
       409: jsonResponse("Sondage clos (POLL_CLOSED)", ErrorEnvelopeSchema),
+    },
+  });
+}
+
+// ─── Sondages d'équipe (espace coach) ───────────────────────────────────────
+{
+  const body = (schema: z.ZodTypeAny) => ({ body: { content: { "application/json": { schema } } } });
+  const base = "/v1/public/clubs/{clubSlug}/team-polls";
+  registry.registerPath({
+    method: "post",
+    path: base,
+    request: { params: clubSlugParam, ...body(CreateTeamPollDtoSchema) },
+    responses: {
+      200: jsonResponse("Sondage d'équipe créé ET envoyé (destinataires figés : joueurs des équipes, hors coachs de l'équipe)", PollDtoSchema),
+      ...errorResponses,
+      ...validationResponses,
+      403: jsonResponse("L'appelant ne gère pas toutes les équipes (NOT_TEAM_COACH)", ErrorEnvelopeSchema),
+      409: jsonResponse("POLL_EMPTY_AUDIENCE (aucun joignable) ou TOO_MANY_OPEN_TEAM_POLLS (5 sondages d'équipe ouverts au plus par équipe)", ErrorEnvelopeSchema),
     },
   });
 }

@@ -29,6 +29,7 @@ import { deviceAuthRouter } from "../../modules/device-auth/routes.js";
 import { accountLinksAdminRouter, publicAccountRouter } from "../../modules/user-accounts/routes.js";
 import { coachTasksAdminRouter, publicCoachTasksRouter } from "../../modules/coach-tasks/routes.js";
 import { publicPollsRouter } from "../../modules/polls/public-routes.js";
+import { publicTeamPollsRouter } from "../../modules/polls/team-routes.js";
 import { pollsAdminRouter } from "../../modules/polls/routes.js";
 import { createServiceSupabaseClient } from "../../db/client.js";
 import type { MeDto } from "../../contracts/me.js";
@@ -109,6 +110,7 @@ v1Router.route("/public/clubs/:clubSlug/home", publicHomeRouter);
 v1Router.route("/public/clubs/:clubSlug/coach-tasks", publicCoachTasksRouter);
 // Sondages côté licencié — avant les routeurs génériques `/public/clubs/:clubSlug`.
 v1Router.route("/public/clubs/:clubSlug/polls", publicPollsRouter);
+v1Router.route("/public/clubs/:clubSlug/team-polls", publicTeamPollsRouter);
 v1Router.route("/public/clubs/:clubSlug/players", publicPlayersRouter);
 v1Router.route("/public/clubs/:clubSlug", publicTablesRouter);
 v1Router.route("/public/clubs/:clubSlug", publicMatchesRouter);

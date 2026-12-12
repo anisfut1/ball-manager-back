@@ -51,6 +51,9 @@ export const PollCategoryListDtoSchema = z.object({ categories: z.array(PollCate
 
 export const PollOptionDtoSchema = z.object({ id: z.string().uuid(), position: z.number().int(), label: z.string() }).openapi("PollOptionDto");
 
+/** Équipe visée par un sondage d'équipe. */
+export const PollTeamDtoSchema = z.object({ id: z.string().uuid(), name: z.string() }).openapi("PollTeamDto");
+
 export const PollDtoSchema = z
   .object({
     id: z.string().uuid(),
@@ -72,6 +75,8 @@ export const PollDtoSchema = z
     /** Effectifs figés à l'envoi (`null` pour un brouillon). */
     targeted: z.number().int().nullable(),
     reachable: z.number().int().nullable(),
+    /** Équipes visées, pour un sondage d'équipe (`scope = 'team'`) seulement. */
+    teams: z.array(PollTeamDtoSchema).optional(),
   })
   .openapi("PollDto");
 export type PollDto = z.infer<typeof PollDtoSchema>;
@@ -223,3 +228,18 @@ export const PollRespondDtoSchema = z
   })
   .openapi("PollRespondDto");
 export type PollRespondDto = z.infer<typeof PollRespondDtoSchema>;
+
+// ─── Sondages d'équipe côté coach (espace public) ───────────────────────────
+
+/** Liens de l'appareil (ou `as:<licencieId>` avec un compte / une session) : même corps que l'accueil. */
+const TeamPollTokensSchema = z.array(z.string().min(1)).min(1).max(8);
+
+/** Corps de `POST …/team-polls` : créer ET envoyer en un geste (pas de brouillon sur mobile). */
+export const CreateTeamPollDtoSchema = CreatePollDtoSchema.omit({ audience: true })
+  .extend({
+    tokens: TeamPollTokensSchema,
+    teamIds: z.array(z.string().uuid()).min(1).max(20).openapi({ description: "Équipes visées ; l'appelant doit toutes les gérer (NOT_TEAM_COACH sinon)." }),
+  })
+  .strict()
+  .openapi("CreateTeamPollDto");
+export type CreateTeamPollDto = z.infer<typeof CreateTeamPollDtoSchema>;

@@ -152,6 +152,7 @@ const OTHER_ROUTES = [
   "POST /team-life/planning",
   "POST /polls/:pollId",
   "POST /polls/:pollId/respond",
+  "POST /team-polls",
   "GET /account",
   "POST /account/links",
   "POST /account/links/device-session",
