@@ -77,6 +77,10 @@ export const PollDtoSchema = z
     reachable: z.number().int().nullable(),
     /** Équipes visées, pour un sondage d'équipe (`scope = 'team'`) seulement. */
     teams: z.array(PollTeamDtoSchema).optional(),
+    /** Liste seulement : réponses reçues (0 pour un brouillon). */
+    answered: z.number().int().optional(),
+    /** Liste seulement : joignables sans réponse, comme `results.totals.noResponse` (0 pour un brouillon). */
+    noResponse: z.number().int().optional(),
   })
   .openapi("PollDto");
 export type PollDto = z.infer<typeof PollDtoSchema>;

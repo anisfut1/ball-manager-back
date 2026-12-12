@@ -296,12 +296,37 @@ export async function listPolls(ctx: PollCtx, now: Date = new Date(), scope: Pol
   const rows = await fetchAll((from, to) => ctx.db.from("club_polls").select("*").eq("club_id", ctx.clubId).eq("scope", scope).order("created_at", { ascending: false }).range(from, to), "Sondages");
   const options = await fetchAll((from, to) => ctx.db.from("club_poll_options").select("id, poll_id, position, label").eq("club_id", ctx.clubId).order("poll_id").order("position").range(from, to), "Choix");
   const teams = scope === "team" ? await loadTeams(ctx.db, ctx.clubId) : null;
+  const counts = await listCounts(ctx, (rows as PollRow[]).filter((r) => r.status !== "draft").map((r) => r.id));
   return {
     polls: (rows as PollRow[]).map((row) => {
-      const dto = toDto(row, options, now);
+      const dto = { ...toDto(row, options, now), ...(counts.get(row.id) ?? { answered: 0, noResponse: 0 }) };
       return teams ? { ...dto, teams: row.audience_team_ids.map((id) => ({ id, name: teams.get(id)?.name ?? "Équipe" })) } : dto;
     }),
   };
+}
+
+/**
+ * `answered` et `noResponse` de chaque sondage envoyé, avec les règles de `results.totals`
+ * (`noResponse` = joignables sans réponse). Deux requêtes, quel que soit le nombre de sondages.
+ */
+async function listCounts(ctx: PollCore, pollIds: readonly string[]): Promise<Map<string, { answered: number; noResponse: number }>> {
+  const counts = new Map<string, { answered: number; noResponse: number }>();
+  if (pollIds.length === 0) return counts;
+  const [recipients, responses] = await Promise.all([
+    fetchAll((from, to) => ctx.db.from("club_poll_recipients").select("poll_id, licencie_id, category, team_id, reachable").eq("club_id", ctx.clubId).in("poll_id", pollIds).order("poll_id").order("licencie_id").range(from, to), "Destinataires"),
+    fetchAll((from, to) => ctx.db.from("club_poll_responses").select("poll_id, licencie_id").eq("club_id", ctx.clubId).in("poll_id", pollIds).order("poll_id").order("licencie_id").range(from, to), "Réponses"),
+  ]);
+  const answeredKeys = new Set((responses as { poll_id: string; licencie_id: string }[]).map((r) => `${r.poll_id}:${r.licencie_id}`));
+  const byPoll = new Map<string, { recipient: RecipientRow; response: boolean | null }[]>();
+  for (const recipient of recipients as RecipientRow[]) {
+    const response = answeredKeys.has(`${recipient.poll_id}:${recipient.licencie_id}`) ? true : null;
+    byPoll.set(recipient.poll_id, [...(byPoll.get(recipient.poll_id) ?? []), { recipient, response }]);
+  }
+  for (const id of pollIds) {
+    const entries = byPoll.get(id) ?? [];
+    counts.set(id, { answered: entries.filter((e) => e.response).length, noResponse: awaiting(entries).noResponse });
+  }
+  return counts;
 }
 
 export async function createDraft(ctx: PollCtx, dto: CreatePollDto, now: Date = new Date()): Promise<PollDto> {
@@ -536,7 +561,7 @@ function applyFilter(entries: readonly Entry[], categories: Set<string | null> |
 }
 
 /** Sans réponse : les joignables (à relancer) d'un côté, les non joignables (rien à faire dans l'app) de l'autre. */
-function awaiting(entries: readonly Entry[]): { noResponse: number; unreachableNoResponse: number } {
+function awaiting(entries: readonly { recipient: Pick<RecipientRow, "reachable">; response: unknown }[]): { noResponse: number; unreachableNoResponse: number } {
   return {
     noResponse: entries.filter((e) => !e.response && e.recipient.reachable).length,
     unreachableNoResponse: entries.filter((e) => !e.response && !e.recipient.reachable).length,

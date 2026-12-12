@@ -563,6 +563,14 @@ describe("compteurs : seuls les joignables sans réponse restent à relancer", (
     expect(filtered.totals).toMatchObject({ targeted: 9, answered: 1, noResponse: 6, unreachableNoResponse: 2 });
   });
 
+  it("liste admin : un brouillon renvoie 0 et 0 ; un sondage envoyé compte answered 2 et noResponse 13", async () => {
+    seedSeventeen();
+    const draft = await createPoll();
+    const { polls: list } = await json<{ polls: PollDto[] }>(await polls());
+    expect(list.find((p) => p.id === draft.id)).toMatchObject({ answered: 0, noResponse: 0 });
+    expect(list.find((p) => p.id === POLL)).toMatchObject({ targeted: 17, reachable: 14, answered: 2, noResponse: 13 });
+  });
+
   it("filtre status : no_response = joignables sans réponse, unreachable = non joignables sans réponse, answered inchangé", async () => {
     seedSeventeen();
     const total = async (status: string) => (await json<PollRecipientListDto>(await polls(`/${POLL}/recipients?status=${status}&limit=200`))).total;
