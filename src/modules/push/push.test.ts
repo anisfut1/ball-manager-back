@@ -377,6 +377,21 @@ describe("déclencheurs", () => {
       });
     });
 
+    it("worker local (PUSH_QUEUE_ONLY=1) : le changement est mis en file, jamais envoyé d'ici", async () => {
+      await device(["token-lina-0000"], DEVICE_1);
+      vi.stubEnv("PUSH_QUEUE_ONLY", "1");
+      try {
+        await notifyMatchChange(db(), { ...base, diffs: [{ field: "match_datetime", newValue: SUNDAY }] });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+      expect(apns.sent).toHaveLength(0);
+      expect(state.notificationOutbox).toEqual([expect.objectContaining({ kind: "MATCH_CHANGED", status: "pending", attempts: 0 })]);
+      // Le cron Vercel `/internal/cron/push` l'envoie ensuite.
+      expect(await processOutbox(db(), { now: new Date() })).toMatchObject({ sent: 1 });
+      expect(apns.sent).toHaveLength(1);
+    });
+
     describe("destinataires", () => {
       const COACH = "44444444-4444-4444-8444-0000000000c1";
       const COACH_OTHER = "44444444-4444-4444-8444-0000000000c2";
