@@ -291,10 +291,17 @@ export async function getPoll(ctx: PollCore, pollId: string, now: Date = new Dat
   return toDto(row, await loadOptions(ctx, row.id), now);
 }
 
-export async function listPolls(ctx: PollCtx, now: Date = new Date()): Promise<{ polls: PollDto[] }> {
-  const rows = await fetchAll((from, to) => ctx.db.from("club_polls").select("*").eq("club_id", ctx.clubId).eq("scope", "club").order("created_at", { ascending: false }).range(from, to), "Sondages");
+/** `scope` absent = sondages du club (comportement historique) ; `team` = sondages d'équipe, avec le nom de leurs équipes. */
+export async function listPolls(ctx: PollCtx, now: Date = new Date(), scope: PollRow["scope"] = "club"): Promise<{ polls: PollDto[] }> {
+  const rows = await fetchAll((from, to) => ctx.db.from("club_polls").select("*").eq("club_id", ctx.clubId).eq("scope", scope).order("created_at", { ascending: false }).range(from, to), "Sondages");
   const options = await fetchAll((from, to) => ctx.db.from("club_poll_options").select("id, poll_id, position, label").eq("club_id", ctx.clubId).order("poll_id").order("position").range(from, to), "Choix");
-  return { polls: (rows as PollRow[]).map((row) => toDto(row, options, now)) };
+  const teams = scope === "team" ? await loadTeams(ctx.db, ctx.clubId) : null;
+  return {
+    polls: (rows as PollRow[]).map((row) => {
+      const dto = toDto(row, options, now);
+      return teams ? { ...dto, teams: row.audience_team_ids.map((id) => ({ id, name: teams.get(id)?.name ?? "Équipe" })) } : dto;
+    }),
+  };
 }
 
 export async function createDraft(ctx: PollCtx, dto: CreatePollDto, now: Date = new Date()): Promise<PollDto> {

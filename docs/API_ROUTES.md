@@ -144,7 +144,7 @@ Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits v
 
 | Méthode | Route | Accès | Description |
 |---|---|---|---|
-| GET | `/v1/clubs/:clubId/polls` | Compte connecté | Sondages du club |
+| GET | `/v1/clubs/:clubId/polls` | Compte connecté | Sondages du club (ou d'équipe avec `?scope=team`) |
 | POST | `/v1/clubs/:clubId/polls` | Compte connecté | Brouillon créé |
 | DELETE | `/v1/clubs/:clubId/polls/:pollId` | Compte connecté | Brouillon supprimé |
 | GET | `/v1/clubs/:clubId/polls/:pollId` | Compte connecté | Sondage |

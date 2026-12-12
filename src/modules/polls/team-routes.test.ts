@@ -452,3 +452,28 @@ describe("POST /team-polls/:pollId/remind", () => {
     expect(reminders()[0]!.licencieIds).toEqual([P1]);
   });
 });
+
+// ─── Admin web : filtre `scope` ──────────────────────────────────────────────
+
+describe("GET /v1/clubs/:clubId/polls?scope=", () => {
+  const list = (query = "", user = "webadmin") => app.request(`/v1/clubs/${CLUB_A.id}/polls${query}`, { headers: asUser(user) });
+
+  it("sans paramètre : sondages du club seulement, comme avant ; scope=team : sondages d'équipe avec le nom des équipes", async () => {
+    const team = await pollIdOf(await call("", { ...input(COACH_BOTH), teamIds: [U15F, U13M] }));
+    const club = seedRow({ scope: "club", audience_type: "all", audience_team_ids: [], status: "sent" });
+
+    const byDefault = await json<{ polls: { id: string; scope: string; teams?: unknown }[] }>(await list());
+    expect(byDefault.polls.map((p) => p.id)).toEqual([club]);
+    expect(byDefault.polls[0]!.teams).toBeUndefined();
+    expect((await json<{ polls: { id: string }[] }>(await list("?scope=club"))).polls.map((p) => p.id)).toEqual([club]);
+
+    const teams = await json<{ polls: { id: string; scope: string; teams: { id: string; name: string }[] }[] }>(await list("?scope=team"));
+    expect(teams.polls.map((p) => [p.id, p.scope])).toEqual([[team, "team"]]);
+    expect(teams.polls[0]!.teams).toEqual([{ id: U15F, name: "U15 (F)" }, { id: U13M, name: "U13 (M)" }]);
+  });
+
+  it("valeur inconnue : 400 INVALID_SCOPE", async () => {
+    const res = await list("?scope=tout");
+    expect([res.status, await errorOf(res)]).toEqual([400, "INVALID_SCOPE"]);
+  });
+});
