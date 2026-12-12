@@ -10,6 +10,7 @@ import { reconcileFbiSchedule, type OurMatchForReconciliation } from "../integra
 import { nextErrorBackoffSeconds } from "./backoff.js";
 import { getEnv } from "../config/env.js";
 import { logError, logInfo } from "../logger.js";
+import { notifyMatchChange } from "../modules/push/hooks.js";
 
 async function rescheduleJob(supabase: DbClient, job: FbiJobRow, delaySeconds: number, lastError: string | null): Promise<void> {
   await supabase
@@ -96,7 +97,7 @@ export async function processReconcileScheduleJob(supabase: DbClient, job: FbiJo
 
     const { data: matches, error: matchesError } = await supabase
       .from("matches")
-      .select("id, numero, match_datetime, venue_raw_label, status, competition_id")
+      .select("id, numero, match_datetime, venue_raw_label, status, competition_id, team_id, opponent_name")
       .eq("club_id", job.club_id);
     if (matchesError) throw new Error(`Lecture des rencontres du club échouée : ${matchesError.message}`);
 
@@ -125,6 +126,7 @@ export async function processReconcileScheduleJob(supabase: DbClient, job: FbiJo
     // d'information pour créer/compléter un match) — voir
     // schedule-reconciliation.ts#ScheduleDiscrepancyCorrection.
     let matchesCorrected = 0;
+    const corrections = new Map<string, { patch: { match_datetime?: string; venue_raw_label?: string }; diffs: { field: string; oldValue: string | null; newValue: string | null }[] }>();
     for (const discrepancy of freshDiscrepancies) {
       if (discrepancy.kind !== "mismatch" || !discrepancy.matchId || !discrepancy.correction) continue;
 
@@ -133,6 +135,33 @@ export async function processReconcileScheduleJob(supabase: DbClient, job: FbiJo
       const { error: correctionError } = await supabase.from("matches").update(patch).eq("id", discrepancy.matchId).eq("club_id", job.club_id);
       if (correctionError) throw new Error(`Correction FBI de la rencontre ${discrepancy.matchId} échouée : ${correctionError.message}`);
       matchesCorrected += 1;
+
+      const correction = corrections.get(discrepancy.matchId) ?? { patch: {}, diffs: [] };
+      Object.assign(correction.patch, patch);
+      correction.diffs.push({ field: "match_datetime" in patch ? "match_datetime" : "venue_raw_label", oldValue: discrepancy.ffbbValue, newValue: discrepancy.fbiValue });
+      corrections.set(discrepancy.matchId, correction);
+    }
+
+    // Un match déplacé par FBI est notifié comme s'il l'avait été par la FFBB :
+    // une seule notification par match (date et salle ensemble), une fois toutes
+    // les corrections écrites. Une erreur ici ne fait jamais échouer le job.
+    for (const [matchId, correction] of corrections) {
+      const before = (matches ?? []).find((m) => m.id === matchId);
+      if (!before) continue;
+      try {
+        await notifyMatchChange(supabase, {
+          clubId: job.club_id,
+          matchId,
+          teamId: before.team_id,
+          matchDatetime: correction.patch.match_datetime ?? before.match_datetime,
+          status: before.status,
+          diffs: correction.diffs,
+          opponentName: before.opponent_name,
+          venueLabel: correction.patch.venue_raw_label ?? before.venue_raw_label,
+        });
+      } catch (error) {
+        logError("Notification de changement de match (rapprochement FBI) échouée", error, { clubId: job.club_id, jobId: job.id, matchId });
+      }
     }
 
     const { data: openRows, error: openRowsError } = await supabase

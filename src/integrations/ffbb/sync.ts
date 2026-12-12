@@ -454,6 +454,8 @@ export async function syncFfbb(supabase: Client, provider: FfbbPublicProvider, c
             status: row.status ?? "scheduled",
             diffs,
             syncRunId: syncRun.id,
+            opponentName: row.opponent_name ?? null,
+            venueLabel: row.venue_raw_label ?? null,
           });
 
           await notifyMatchResult(supabase, {

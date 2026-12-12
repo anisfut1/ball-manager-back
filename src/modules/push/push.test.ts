@@ -245,6 +245,226 @@ describe("déclencheurs", () => {
     expect(apns.sent[0]!.message.path).toBe("/public/club-a/matchs/m1");
   });
 
+  it("match reporté → « Match reporté »", async () => {
+    await device(["token-lina-0000"], DEVICE_1);
+    const base = { clubId: CLUB_A.id, matchId: "m1", teamId: U15, matchDatetime: "2026-10-18T14:00:00Z", status: "postponed", syncRunId: "run-1" };
+    await notifyMatchChange(db(), { ...base, diffs: [{ field: "status", newValue: "postponed" }] });
+    expect(apns.sent.map((s) => s.message.title)).toEqual(["Match reporté"]);
+  });
+
+  it("même changement notifié deux fois (même synchro) → une seule entrée en file", async () => {
+    await device(["token-lina-0000"], DEVICE_1);
+    const input = { clubId: CLUB_A.id, matchId: "m1", teamId: U15, matchDatetime: "2026-10-18T14:00:00Z", status: "scheduled", syncRunId: "run-1", diffs: [{ field: "match_datetime", newValue: "2026-10-18T14:00:00Z" }] };
+    await notifyMatchChange(db(), input);
+    await notifyMatchChange(db(), input);
+    expect(state.notificationOutbox.filter((r) => r.kind === "MATCH_CHANGED")).toHaveLength(1);
+    expect(apns.sent).toHaveLength(1);
+  });
+
+  describe("message détaillé", () => {
+    // 28 mars 2027 : passage à l'heure d'été (UTC+2) — 11:00 UTC = 13:00 à Paris.
+    const SUNDAY = "2027-03-28T11:00:00Z";
+    const seedMatch = (overrides: Record<string, unknown> = {}) => {
+      state.matches.push({ id: "m1", club_id: CLUB_A.id, numero: null, journee: null, match_datetime: SUNDAY, is_home: true, opponent_name: "BASKET XYZ", venue_raw_label: "Gymnase A", score_home: null, score_away: null, status: "scheduled", emarque_status: "not_applicable", team_id: U15, ...overrides });
+    };
+    const base = { clubId: CLUB_A.id, matchId: "m1", teamId: U15, matchDatetime: SUNDAY, status: "scheduled", syncRunId: "run-1" };
+
+    it("forfait → « Match forfait », corps avec la date du match", async () => {
+      await device(["token-lina-0000"], DEVICE_1);
+      seedMatch({ status: "forfeit" });
+      await notifyMatchChange(db(), { ...base, status: "forfeit", diffs: [{ field: "status", newValue: "forfeit" }] });
+      expect(apns.sent.map((s) => [s.message.title, s.message.body])).toEqual([["Match forfait", "U15 (F) vs BASKET XYZ du dim. 28 mars à 13:00"]]);
+    });
+
+    it("date déplacée → équipe, adversaire, nouvelle date au fuseau du club, salle", async () => {
+      await device(["token-lina-0000"], DEVICE_1);
+      seedMatch();
+      await notifyMatchChange(db(), { ...base, diffs: [{ field: "match_datetime", oldValue: "2027-03-28T09:00:00Z", newValue: SUNDAY }] });
+      expect(apns.sent[0]!.message).toMatchObject({ title: "Match modifié", body: "U15 (F) vs BASKET XYZ : dim. 28 mars à 13:00, Gymnase A" });
+    });
+
+    it("salle seule → nouvelle salle, date inchangée", async () => {
+      await device(["token-lina-0000"], DEVICE_1);
+      seedMatch({ venue_raw_label: "Gymnase B" });
+      await notifyMatchChange(db(), { ...base, diffs: [{ field: "venue_raw_label", oldValue: "Gymnase A", newValue: "Gymnase B" }] });
+      expect(apns.sent[0]!.message.body).toBe("U15 (F) vs BASKET XYZ : dim. 28 mars à 13:00, Gymnase B");
+    });
+
+    it("annulé / reporté → date initiale du match", async () => {
+      await device(["token-lina-0000"], DEVICE_1);
+      seedMatch({ status: "cancelled" });
+      await notifyMatchChange(db(), { ...base, status: "cancelled", diffs: [{ field: "status", oldValue: "scheduled", newValue: "cancelled" }] });
+      expect(apns.sent[0]!.message).toMatchObject({ title: "Match annulé", body: "U15 (F) vs BASKET XYZ du dim. 28 mars à 13:00" });
+      await notifyMatchChange(db(), { ...base, syncRunId: "run-2", status: "postponed", diffs: [{ field: "status", oldValue: "scheduled", newValue: "postponed" }, { field: "match_datetime", oldValue: SUNDAY, newValue: "2027-04-04T10:00:00Z" }], matchDatetime: "2027-04-04T10:00:00Z" });
+      expect(apns.sent[1]!.message).toMatchObject({ title: "Match reporté", body: "U15 (F) vs BASKET XYZ du dim. 28 mars à 13:00" });
+    });
+
+    it("adversaire ou salle inconnus : omis, sans « null » ni « undefined »", async () => {
+      await device(["token-lina-0000"], DEVICE_1);
+      seedMatch({ opponent_name: null, venue_raw_label: null });
+      await notifyMatchChange(db(), { ...base, diffs: [{ field: "match_datetime", newValue: SUNDAY }] });
+      await notifyMatchChange(db(), { ...base, syncRunId: "run-2", status: "cancelled", diffs: [{ field: "status", newValue: "cancelled" }] });
+      expect(apns.sent.map((s) => s.message.body)).toEqual(["U15 (F) : dim. 28 mars à 13:00", "U15 (F) du dim. 28 mars à 13:00"]);
+      for (const { message } of apns.sent) expect(`${message.title} ${message.body}`).not.toMatch(/null|undefined/);
+    });
+
+    it("heure d'hiver : 13:00 à Paris le 17 janvier = 12:00 UTC", async () => {
+      await device(["token-lina-0000"], DEVICE_1);
+      seedMatch({ match_datetime: "2027-01-17T12:00:00Z" });
+      await notifyMatchChange(db(), { ...base, matchDatetime: "2027-01-17T12:00:00Z", diffs: [{ field: "match_datetime", newValue: "2027-01-17T12:00:00Z" }] });
+      expect(apns.sent[0]!.message.body).toContain("dim. 17 janv. à 13:00");
+    });
+
+    it("aucune donnée de personne dans le titre ni le corps", async () => {
+      await device(["token-lina-0000"], DEVICE_1);
+      state.licencies.find((l) => l.id === LINA)!.email = "lina.martin@example.test";
+      state.licencies.find((l) => l.id === LINA)!.phone = "0612345678";
+      seedMatch();
+      await notifyMatchChange(db(), { ...base, diffs: [{ field: "match_datetime", newValue: SUNDAY }] });
+      const text = apns.sent.map((s) => `${s.message.title} ${s.message.body}`).join(" ");
+      for (const forbidden of ["Lina", "Hugo", "Emma", "MARTIN", "example.test", "0612345678"]) expect(text).not.toContain(forbidden);
+    });
+
+    describe("dédoublonnage par contenu du changement", () => {
+      const move = (syncRunId: string, from: string | null, to: string) =>
+        notifyMatchChange(db(), { ...base, syncRunId, matchDatetime: to, diffs: [{ field: "match_datetime", oldValue: from, newValue: to }] });
+      const changes = () => state.notificationOutbox.filter((r) => r.kind === "MATCH_CHANGED");
+
+      it("clé = match-change:{match}:{empreinte courte}, sans l'identifiant de synchro", async () => {
+        await device(["token-lina-0000"], DEVICE_1);
+        await move("run-1", "2027-03-28T09:00:00Z", SUNDAY);
+        expect(changes()[0]!.dedupe_key).toMatch(/^match-change:m1:[0-9a-f]{12}$/);
+        expect(String(changes()[0]!.dedupe_key)).not.toContain("run-1");
+      });
+
+      it("même changement vu par deux synchros → une seule entrée, un seul envoi", async () => {
+        await device(["token-lina-0000"], DEVICE_1);
+        await move("run-1", "2027-03-28T09:00:00Z", SUNDAY);
+        await move("run-2", "2027-03-28T09:00:00Z", SUNDAY);
+        expect(changes()).toHaveLength(1);
+        expect(apns.sent).toHaveLength(1);
+      });
+
+      it("A→B puis B→C → deux entrées", async () => {
+        await device(["token-lina-0000"], DEVICE_1);
+        await move("run-1", "2027-03-28T09:00:00Z", SUNDAY);
+        await move("run-2", SUNDAY, "2027-03-28T12:00:00Z");
+        expect(changes()).toHaveLength(2);
+        expect(apns.sent).toHaveLength(2);
+      });
+
+      it("FFBB A→B puis FBI B→C sur le même match → deux entrées", async () => {
+        await device(["token-lina-0000"], DEVICE_1);
+        await move("run-1", "2027-03-28T09:00:00Z", SUNDAY);
+        await notifyMatchChange(db(), { ...base, syncRunId: "fbi", matchDatetime: "2027-03-28T12:00:00Z", diffs: [{ field: "match_datetime", oldValue: "28/03/2027 13:00", newValue: "28/03/2027 14:00" }] });
+        expect(changes()).toHaveLength(2);
+      });
+
+      it("l'ordre des diffs ne change pas l'empreinte", async () => {
+        await device(["token-lina-0000"], DEVICE_1);
+        const diffs = [{ field: "match_datetime", oldValue: "a", newValue: SUNDAY }, { field: "venue_raw_label", oldValue: "X", newValue: "Y" }];
+        await notifyMatchChange(db(), { ...base, syncRunId: "run-1", diffs });
+        await notifyMatchChange(db(), { ...base, syncRunId: "run-2", diffs: [...diffs].reverse() });
+        expect(changes()).toHaveLength(1);
+      });
+
+      it("une entrée à l'ancien format (match:{id}:{synchro}) ne gêne pas", async () => {
+        await device(["token-lina-0000"], DEVICE_1);
+        state.notificationOutbox.push({ id: "old", club_id: CLUB_A.id, kind: "MATCH_CHANGED", dedupe_key: "match:m1:run-1", licencie_ids: [LINA], title: "Match modifié", body: "ancien", path: "/x", status: "sent", attempts: 1 });
+        await move("run-1", "2027-03-28T09:00:00Z", SUNDAY);
+        expect(changes()).toHaveLength(2);
+        expect(apns.sent).toHaveLength(1);
+      });
+    });
+
+    it("worker local (PUSH_QUEUE_ONLY=1) : le changement est mis en file, jamais envoyé d'ici", async () => {
+      await device(["token-lina-0000"], DEVICE_1);
+      vi.stubEnv("PUSH_QUEUE_ONLY", "1");
+      try {
+        await notifyMatchChange(db(), { ...base, diffs: [{ field: "match_datetime", newValue: SUNDAY }] });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+      expect(apns.sent).toHaveLength(0);
+      expect(state.notificationOutbox).toEqual([expect.objectContaining({ kind: "MATCH_CHANGED", status: "pending", attempts: 0 })]);
+      // Le cron Vercel `/internal/cron/push` l'envoie ensuite.
+      expect(await processOutbox(db(), { now: new Date() })).toMatchObject({ sent: 1 });
+      expect(apns.sent).toHaveLength(1);
+    });
+
+    describe("destinataires", () => {
+      const COACH = "44444444-4444-4444-8444-0000000000c1";
+      const COACH_OTHER = "44444444-4444-4444-8444-0000000000c2";
+      const STAFF = "44444444-4444-4444-8444-0000000000a1";
+      const TABLE = "44444444-4444-4444-8444-0000000000b1";
+      const TOKEN_OF = (key: string) => Buffer.from(key).toString("hex").padEnd(64, "0");
+
+      /** Licencié hors équipe (équipe `null`) avec son lien personnel et un appareil. */
+      async function outsider(id: string, key: string, extra: Record<string, unknown>) {
+        state.licencies.push({ ...lic(id, key), team_id: null, ...extra } as FakeLicencieRow);
+        state.publicTokens.push({ id: `tok-${key}`, club_id: CLUB_A.id, licencie_id: id, token_hash: hashPublicToken(`token-${key}-0000`), token_ciphertext: null, email: `${key}@example.test`, created_at: "2026-10-01T00:00:00Z", revoked_at: null, revoked_by: null } as never);
+        await device([`token-${key}-0000`], TOKEN_OF(key));
+      }
+      const change = () => notifyMatchChange(db(), { clubId: CLUB_A.id, matchId: "m1", teamId: U15, matchDatetime: SUNDAY, status: "scheduled", syncRunId: "run-1", diffs: [{ field: "match_datetime", newValue: SUNDAY }] });
+      const recipients = () => apns.sent.map((s) => s.token).sort();
+
+      it("coach non joueur de l'équipe (équipe cochée) → reçoit", async () => {
+        await outsider(COACH, "coach", { public_coach: true, coached_team_ids: [U15] });
+        await change();
+        expect(recipients()).toEqual([TOKEN_OF("coach")]);
+      });
+
+      it("licencié affecté à la table de marque du match → reçoit ; pour un autre match → non", async () => {
+        await outsider(TABLE, "table", {});
+        state.tableAssignments.push({ id: "t1", club_id: CLUB_A.id, match_id: "m1", licencie_id: TABLE, role: "SCORER", created_by: null });
+        await change();
+        expect(recipients()).toEqual([TOKEN_OF("table")]);
+        state.tableAssignments[0]!.match_id = "autre-match";
+        apns.sent.length = 0;
+        await notifyMatchChange(db(), { clubId: CLUB_A.id, matchId: "m1", teamId: U15, matchDatetime: SUNDAY, status: "scheduled", syncRunId: "run-2", diffs: [{ field: "match_datetime", newValue: "2027-03-28T10:00:00Z" }] });
+        expect(recipients()).toEqual([]);
+      });
+
+      it("admin ou coordinateur du club → reçoit", async () => {
+        await outsider(STAFF, "staff", { public_admin: true });
+        await change();
+        expect(recipients()).toEqual([TOKEN_OF("staff")]);
+      });
+
+      it("coach d'une autre équipe → ne reçoit pas", async () => {
+        await outsider(COACH_OTHER, "other", { public_coach: true, coached_team_ids: ["22222222-2222-4222-8222-000000000013"] });
+        await change();
+        expect(recipients()).toEqual([]);
+      });
+
+      it("joueur + coach + table de marque : une seule entrée par jeton", async () => {
+        state.licencies.find((l) => l.id === LINA)!.public_coach = true;
+        state.licencies.find((l) => l.id === LINA)!.coached_team_ids = [U15];
+        state.tableAssignments.push({ id: "t1", club_id: CLUB_A.id, match_id: "m1", licencie_id: LINA, role: "SCORER", created_by: null });
+        await device(["token-lina-0000"], DEVICE_1);
+        await change();
+        expect(apns.sent.map((s) => s.token)).toEqual([DEVICE_1]);
+        expect(state.notificationOutbox.filter((r) => r.kind === "MATCH_CHANGED")).toHaveLength(1);
+      });
+
+      it("lien « request » : toujours rien", async () => {
+        state.accountLinks.push({ id: "l1", club_id: CLUB_A.id, user_id: "tiers", licencie_id: LINA, status: "active", source: "request" });
+        state.authSessions.push({ id: "s-tiers", user_id: "tiers", not_after: null });
+        state.accountPushTokens.push({ id: "p-1", user_id: "tiers", club_id: CLUB_A.id, token: DEVICE_2, platform: "ios", environment: "production", auth_session_id: "s-tiers", last_seen_at: new Date().toISOString(), revoked_at: null });
+        await change();
+        expect(apns.sent).toEqual([]);
+      });
+    });
+
+    it("score seul ou match passé déplacé : toujours rien", async () => {
+      await device(["token-lina-0000"], DEVICE_1);
+      seedMatch();
+      await notifyMatchChange(db(), { ...base, diffs: [{ field: "score_home", newValue: "60" }] });
+      await notifyMatchChange(db(), { ...base, matchDatetime: "2026-10-01T14:00:00Z", diffs: [{ field: "match_datetime", newValue: "2026-10-01T14:00:00Z" }] });
+      expect(apns.sent).toHaveLength(0);
+    });
+  });
+
   it("synchro FFBB : premier score publié → « Résultat du match », une seule fois, vu depuis notre équipe", async () => {
     await device(["token-lina-0000"], DEVICE_1);
     const now = new Date("2026-10-18T18:00:00Z");
