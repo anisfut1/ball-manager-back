@@ -572,3 +572,24 @@ export async function pollRecipients(ctx: PollCtx, pollId: string, filter: Recip
   const page = entries.slice(offset, offset + limit);
   return { recipients: page.map((e) => toRecipientDto(e, options)), total: entries.length, nextCursor: offset + limit < entries.length ? String(offset + limit) : null };
 }
+
+// ─── Export CSV ──────────────────────────────────────────────────────────────
+
+const CSV_HEADER = ["Prénom", "Nom", "Catégorie", "Équipe", "Joignable", "Réponse", "Date de réponse"];
+
+/** RFC 4180 ; une cellule qui commence par `= + - @` reçoit une apostrophe (pas de formule à l'ouverture dans un tableur). */
+export function csvCell(value: string): string {
+  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+}
+
+/** Mêmes colonnes que la liste des destinataires, tous les destinataires qui correspondent au filtre. BOM UTF-8 en tête, fins de ligne CRLF. */
+export async function exportCsv(ctx: PollCtx, pollId: string, filter: RecipientFilter = {}): Promise<string> {
+  const { entries, options } = await filteredEntries(ctx, pollId, filter);
+  const lines = [CSV_HEADER, ...entries.map((e) => {
+    const dto = toRecipientDto(e, options);
+    const answer = dto.response ? (dto.response.text ?? dto.response.optionLabels.join(" | ")) : "";
+    return [dto.firstName, dto.lastName, dto.category ?? NO_CATEGORY_LABEL, dto.team?.name ?? "", dto.reachable ? "Oui" : "Non", answer, dto.answeredAt ?? ""];
+  })];
+  return `\uFEFF${lines.map((line) => line.map(csvCell).join(",")).join("\r\n")}\r\n`;
+}
