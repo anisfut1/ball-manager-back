@@ -15,6 +15,23 @@ async function teamLicencieIds(db: DbClient, clubId: string, teamId: string): Pr
   return ((data ?? []) as { id: string }[]).map((l) => l.id);
 }
 
+/** Licenciés affectés à la table de marque de ce match. */
+async function matchTableLicencieIds(db: DbClient, clubId: string, matchId: string): Promise<string[]> {
+  const { data } = await db.from("table_assignments").select("licencie_id").eq("club_id", clubId).eq("match_id", matchId);
+  return ((data ?? []) as { licencie_id: string }[]).map((a) => a.licencie_id);
+}
+
+/**
+ * Qui est prévenu d'un changement de match : joueurs de l'équipe (et, via
+ * leurs comptes liés, leurs parents), coachs de l'équipe, table de marque du
+ * match, administrateurs et coordinateurs du club. Un licencié cumulant
+ * plusieurs rôles n'apparaît qu'une fois (`notify` dédoublonne aussi les jetons).
+ */
+async function matchChangeRecipientIds(db: DbClient, clubId: string, matchId: string, teamId: string): Promise<string[]> {
+  const groups = await Promise.all([teamLicencieIds(db, clubId, teamId), teamCoachIds(db, clubId, teamId), matchTableLicencieIds(db, clubId, matchId), staffLicencieIds(db, clubId, ["public_admin", "public_coordinator"])]);
+  return [...new Set(groups.flat())];
+}
+
 /** Statuts qui annulent le match à sa date prévue : titre propre à chacun. */
 const CALLED_OFF_TITLES: Record<string, string> = { cancelled: "Match annulé", postponed: "Match reporté", forfeit: "Match forfait" };
 
@@ -47,7 +64,7 @@ export async function notifyMatchChange(
   if (!calledOff && !moved) return;
   if (!calledOff && (!input.matchDatetime || new Date(input.matchDatetime).getTime() <= now.getTime())) return;
   if (!calledOff && input.status !== "scheduled") return;
-  const licencieIds = await teamLicencieIds(db, input.clubId, input.teamId);
+  const licencieIds = await matchChangeRecipientIds(db, input.clubId, input.matchId, input.teamId);
 
   const { data: club } = await db.from("clubs").select("timezone").eq("id", input.clubId).maybeSingle();
   const timezone = (club as { timezone: string | null } | null)?.timezone ?? null;

@@ -325,6 +325,70 @@ describe("déclencheurs", () => {
       for (const forbidden of ["Lina", "Hugo", "Emma", "MARTIN", "example.test", "0612345678"]) expect(text).not.toContain(forbidden);
     });
 
+    describe("destinataires", () => {
+      const COACH = "44444444-4444-4444-8444-0000000000c1";
+      const COACH_OTHER = "44444444-4444-4444-8444-0000000000c2";
+      const STAFF = "44444444-4444-4444-8444-0000000000a1";
+      const TABLE = "44444444-4444-4444-8444-0000000000b1";
+      const TOKEN_OF = (key: string) => Buffer.from(key).toString("hex").padEnd(64, "0");
+
+      /** Licencié hors équipe (équipe `null`) avec son lien personnel et un appareil. */
+      async function outsider(id: string, key: string, extra: Record<string, unknown>) {
+        state.licencies.push({ ...lic(id, key), team_id: null, ...extra } as FakeLicencieRow);
+        state.publicTokens.push({ id: `tok-${key}`, club_id: CLUB_A.id, licencie_id: id, token_hash: hashPublicToken(`token-${key}-0000`), token_ciphertext: null, email: `${key}@example.test`, created_at: "2026-10-01T00:00:00Z", revoked_at: null, revoked_by: null } as never);
+        await device([`token-${key}-0000`], TOKEN_OF(key));
+      }
+      const change = () => notifyMatchChange(db(), { clubId: CLUB_A.id, matchId: "m1", teamId: U15, matchDatetime: SUNDAY, status: "scheduled", syncRunId: "run-1", diffs: [{ field: "match_datetime", newValue: SUNDAY }] });
+      const recipients = () => apns.sent.map((s) => s.token).sort();
+
+      it("coach non joueur de l'équipe (équipe cochée) → reçoit", async () => {
+        await outsider(COACH, "coach", { public_coach: true, coached_team_ids: [U15] });
+        await change();
+        expect(recipients()).toEqual([TOKEN_OF("coach")]);
+      });
+
+      it("licencié affecté à la table de marque du match → reçoit ; pour un autre match → non", async () => {
+        await outsider(TABLE, "table", {});
+        state.tableAssignments.push({ id: "t1", club_id: CLUB_A.id, match_id: "m1", licencie_id: TABLE, role: "SCORER", created_by: null });
+        await change();
+        expect(recipients()).toEqual([TOKEN_OF("table")]);
+        state.tableAssignments[0]!.match_id = "autre-match";
+        apns.sent.length = 0;
+        await notifyMatchChange(db(), { clubId: CLUB_A.id, matchId: "m1", teamId: U15, matchDatetime: SUNDAY, status: "scheduled", syncRunId: "run-2", diffs: [{ field: "match_datetime", newValue: "2027-03-28T10:00:00Z" }] });
+        expect(recipients()).toEqual([]);
+      });
+
+      it("admin ou coordinateur du club → reçoit", async () => {
+        await outsider(STAFF, "staff", { public_admin: true });
+        await change();
+        expect(recipients()).toEqual([TOKEN_OF("staff")]);
+      });
+
+      it("coach d'une autre équipe → ne reçoit pas", async () => {
+        await outsider(COACH_OTHER, "other", { public_coach: true, coached_team_ids: ["22222222-2222-4222-8222-000000000013"] });
+        await change();
+        expect(recipients()).toEqual([]);
+      });
+
+      it("joueur + coach + table de marque : une seule entrée par jeton", async () => {
+        state.licencies.find((l) => l.id === LINA)!.public_coach = true;
+        state.licencies.find((l) => l.id === LINA)!.coached_team_ids = [U15];
+        state.tableAssignments.push({ id: "t1", club_id: CLUB_A.id, match_id: "m1", licencie_id: LINA, role: "SCORER", created_by: null });
+        await device(["token-lina-0000"], DEVICE_1);
+        await change();
+        expect(apns.sent.map((s) => s.token)).toEqual([DEVICE_1]);
+        expect(state.notificationOutbox.filter((r) => r.kind === "MATCH_CHANGED")).toHaveLength(1);
+      });
+
+      it("lien « request » : toujours rien", async () => {
+        state.accountLinks.push({ id: "l1", club_id: CLUB_A.id, user_id: "tiers", licencie_id: LINA, status: "active", source: "request" });
+        state.authSessions.push({ id: "s-tiers", user_id: "tiers", not_after: null });
+        state.accountPushTokens.push({ id: "p-1", user_id: "tiers", club_id: CLUB_A.id, token: DEVICE_2, platform: "ios", environment: "production", auth_session_id: "s-tiers", last_seen_at: new Date().toISOString(), revoked_at: null });
+        await change();
+        expect(apns.sent).toEqual([]);
+      });
+    });
+
     it("score seul ou match passé déplacé : toujours rien", async () => {
       await device(["token-lina-0000"], DEVICE_1);
       seedMatch();
