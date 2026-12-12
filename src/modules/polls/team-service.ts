@@ -3,7 +3,7 @@ import type { CreateTeamPollDto, PollDto, PollRecipientListDto, PollRemindDto, P
 import { canManageTeam, type TrainingActor } from "../trainings/service.js";
 import { trainingRosters } from "../reminders/training.js";
 import { pollNotFound } from "./public-service.js";
-import { UUID_PATTERN, checkedClosesAt, checkedOptions, closePoll, fetchAll, freezeAndNotify, getPoll, insertOptions, isOpen, loadPeople, loadTeams, pollRecipients, pollResults, reachableSet, remindPollAs, type PollCore, type PollRow, type RecipientFilter } from "./service.js";
+import { UUID_PATTERN, checkedClosesAt, checkedOptions, closePoll, fetchAll, freezeAndNotify, getPoll, insertOptions, isOpen, loadPeople, loadTeams, pollRecipients, pollResults, reachableSet, remindPollAs, TEAM_POLL_REMINDER_BODY, type PollCore, type PollRow, type RecipientFilter } from "./service.js";
 
 /**
  * Sondages d'équipe, côté coach (espace public, sans compte obligatoire).
@@ -187,7 +187,6 @@ export async function teamPollRecipients(ctx: PollCore, caller: TeamPollCaller, 
 
 /** Texte de la relance : jamais la question ni le message du coach (écran verrouillé). */
 export const TEAM_POLL_REMINDER_TITLE = "Réponse attendue";
-export const TEAM_POLL_REMINDER_BODY = "Ton coach attend ta réponse à un sondage.";
 
 /** Relance les joignables sans réponse : mêmes règles (12 h, 3 au plus) que l'admin, historique partagé. */
 export async function remindTeamPoll(ctx: PollCore, caller: TeamPollCaller, pollId: string, dto: PollRemindDto, now: Date = new Date()): Promise<PollRemindResultDto> {

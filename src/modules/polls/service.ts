@@ -602,6 +602,8 @@ async function pollReminders(ctx: PollCore, pollId: string, entries: readonly En
 /** Texte de la relance : jamais la question ni le message du responsable (écran verrouillé). */
 export const POLL_REMINDER_TITLE = "Réponse attendue";
 export const POLL_REMINDER_BODY = "Le club attend ta réponse à un sondage.";
+/** Même relance pour un sondage d'équipe : la voix du coach, pas celle du club. */
+export const TEAM_POLL_REMINDER_BODY = "Ton coach attend ta réponse à un sondage.";
 
 /**
  * Relance les destinataires JOIGNABLES qui n'ont pas répondu, éventuellement

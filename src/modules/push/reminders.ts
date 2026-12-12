@@ -3,7 +3,7 @@ import { paths } from "../../links/links.js";
 import { logError } from "../../logger.js";
 import { localDateKey, localTimeKey, zonedWallClock } from "../../util/timezone.js";
 import { staffLicencieIds } from "./hooks.js";
-import { fetchAll, POLL_REMINDER_BODY, POLL_REMINDER_TITLE } from "../polls/service.js";
+import { fetchAll, POLL_REMINDER_BODY, POLL_REMINDER_TITLE, TEAM_POLL_REMINDER_BODY } from "../polls/service.js";
 import { recordReminder, reminderBlock, reminderStatus, type ReminderSubjectType } from "../reminders/service.js";
 import { awaitingTrainingResponse } from "../reminders/training.js";
 import { notify, type NotificationInput } from "./service.js";
@@ -233,8 +233,8 @@ async function trainingReminders(db: DbClient, club: { id: string; timezone: str
 /** Sondages ouverts qui se terminent bientôt : relance des joignables sans réponse (si l'admin n'a pas désactivé `auto_remind`). */
 async function pollReminders(db: DbClient, club: { id: string; timezone: string }, now: Date): Promise<Planned[]> {
   const horizon = new Date(now.getTime() + REMINDER_WINDOWS.pollClosing.max * HOUR).toISOString();
-  const { data: pollRows } = await db.from("club_polls").select("id, status, auto_remind, closes_at").eq("club_id", club.id).eq("status", "sent").eq("auto_remind", true).gt("closes_at", now.toISOString()).lte("closes_at", horizon);
-  const polls = ((pollRows ?? []) as { id: string; status: string; auto_remind: boolean; closes_at: string }[]).filter((p) => p.status === "sent" && p.auto_remind && within(p.closes_at, now, REMINDER_WINDOWS.pollClosing));
+  const { data: pollRows } = await db.from("club_polls").select("id, scope, status, auto_remind, closes_at").eq("club_id", club.id).eq("status", "sent").eq("auto_remind", true).gt("closes_at", now.toISOString()).lte("closes_at", horizon);
+  const polls = ((pollRows ?? []) as { id: string; scope: "club" | "team"; status: string; auto_remind: boolean; closes_at: string }[]).filter((p) => p.status === "sent" && p.auto_remind && within(p.closes_at, now, REMINDER_WINDOWS.pollClosing));
   if (polls.length === 0) return [];
   const pollIds = polls.map((p) => p.id);
   const [recipients, responses] = await Promise.all([
@@ -247,7 +247,7 @@ async function pollReminders(db: DbClient, club: { id: string; timezone: string 
     dedupeKey: `poll-auto:${poll.id}`,
     licencieIds: recipients.filter((r) => r.poll_id === poll.id && r.reachable && !answered.has(`${poll.id}:${r.licencie_id}`)).map((r) => r.licencie_id),
     title: POLL_REMINDER_TITLE,
-    body: POLL_REMINDER_BODY,
+    body: poll.scope === "team" ? TEAM_POLL_REMINDER_BODY : POLL_REMINDER_BODY,
     path: (slug: string) => paths.poll(slug, poll.id),
     subject: { subjectType: "club_poll" as const, subjectId: poll.id },
   }));
