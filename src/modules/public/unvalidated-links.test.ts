@@ -149,6 +149,8 @@ const OTHER_ROUTES = [
   "GET /players/:licencieId",
   "POST /team-life/action-center",
   "POST /team-life/planning",
+  "POST /polls/:pollId",
+  "POST /polls/:pollId/respond",
   "GET /account",
   "POST /account/links",
   "POST /account/links/device-session",
