@@ -12,9 +12,14 @@ export const SENIORS = "Seniors";
 export const NO_CATEGORY_LABEL = "Sans catégorie";
 
 /** Catégories de deux ans, dans l'ordre d'affichage. */
-export const POLL_CATEGORY_ORDER = ["U9", "U11", "U13", "U15", "U18", SENIORS] as const;
+export const POLL_CATEGORY_ORDER = ["U7", "U9", "U11", "U13", "U15", "U18", SENIORS] as const;
 
 const LABEL_TO_CATEGORY: Readonly<Record<string, string>> = {
+  U4: "U7",
+  U5: "U7",
+  U6: "U7",
+  U7: "U7",
+  U8: "U9",
   U9: "U9",
   U10: "U11",
   U11: "U11",
@@ -25,6 +30,7 @@ const LABEL_TO_CATEGORY: Readonly<Record<string, string>> = {
   U16: "U18",
   U17: "U18",
   U18: "U18",
+  U19: SENIORS,
   U20: SENIORS,
   U21: SENIORS,
   SENIORS: SENIORS,
