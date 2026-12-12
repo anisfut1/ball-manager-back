@@ -28,6 +28,7 @@ import { publicTrainingsRouter } from "../../modules/trainings/public-routes.js"
 import { deviceAuthRouter } from "../../modules/device-auth/routes.js";
 import { accountLinksAdminRouter, publicAccountRouter } from "../../modules/user-accounts/routes.js";
 import { coachTasksAdminRouter, publicCoachTasksRouter } from "../../modules/coach-tasks/routes.js";
+import { pollsAdminRouter } from "../../modules/polls/routes.js";
 import { createServiceSupabaseClient } from "../../db/client.js";
 import type { MeDto } from "../../contracts/me.js";
 
@@ -119,6 +120,7 @@ v1Router.route("/clubs/:clubId/derogation-requests", derogationRequestsRouter);
 v1Router.route("/clubs/:clubId/members", membersRouter);
 v1Router.route("/clubs/:clubId/account-links", accountLinksAdminRouter);
 v1Router.route("/clubs/:clubId/coach-tasks", coachTasksAdminRouter);
+v1Router.route("/clubs/:clubId/polls", pollsAdminRouter);
 v1Router.route("/clubs/:clubId/venues", clubVenuesRouter);
 v1Router.route("/clubs/:clubId/team-life", trainingsRouter);
 v1Router.route("/jobs", jobStatusRouter);

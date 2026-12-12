@@ -1,7 +1,7 @@
 # Inventaire des routes de l'API
 
 > Fichier **généré** par `npm run docs:routes` (ops/docs/generate-routes-doc.ts) — ne pas modifier à la main.
-> 228 routes montées dans le code, 220 décrites dans le contrat OpenAPI (`/openapi.json`, `/docs`).
+> 240 routes montées dans le code, 232 décrites dans le contrat OpenAPI (`/openapi.json`, `/docs`).
 
 Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits vérifiés par club ; **Public** = sans compte ; **Public (lien perso si action)** = lecture libre, écriture avec le jeton du lien personnel ; **Secret cron** = `CRON_SECRET`.
 
@@ -139,6 +139,23 @@ Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits v
 | GET | `/v1/clubs/:clubId/members` | Compte connecté | Membres du club et leurs rôles |
 | POST | `/v1/clubs/:clubId/members` | Compte connecté | Membre invité/rattaché |
 | PUT | `/v1/clubs/:clubId/members/:membershipId/roles` | Compte connecté | Rôles remplacés |
+
+## Club — polls
+
+| Méthode | Route | Accès | Description |
+|---|---|---|---|
+| GET | `/v1/clubs/:clubId/polls` | Compte connecté | Sondages du club |
+| POST | `/v1/clubs/:clubId/polls` | Compte connecté | Brouillon créé |
+| DELETE | `/v1/clubs/:clubId/polls/:pollId` | Compte connecté | Brouillon supprimé |
+| GET | `/v1/clubs/:clubId/polls/:pollId` | Compte connecté | Sondage |
+| PATCH | `/v1/clubs/:clubId/polls/:pollId` | Compte connecté | Brouillon modifié |
+| POST | `/v1/clubs/:clubId/polls/:pollId/close` | Compte connecté | Sondage clos |
+| GET | `/v1/clubs/:clubId/polls/:pollId/export.csv` | Compte connecté | CSV (UTF-8 avec BOM) des destinataires et de leurs réponses |
+| GET | `/v1/clubs/:clubId/polls/:pollId/recipients` | Compte connecté | Destinataires, paginés |
+| GET | `/v1/clubs/:clubId/polls/:pollId/results` | Compte connecté | Résultats |
+| POST | `/v1/clubs/:clubId/polls/:pollId/send` | Compte connecté | Sondage envoyé, destinataires figés |
+| POST | `/v1/clubs/:clubId/polls/audience-preview` | Compte connecté | Effectifs de l'audience |
+| GET | `/v1/clubs/:clubId/polls/categories` | Compte connecté | Catégories ayant au moins un licencié actif |
 
 ## Club — standings
 

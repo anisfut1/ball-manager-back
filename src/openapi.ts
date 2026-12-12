@@ -144,6 +144,17 @@ import {
   UpdateTrainingOccurrenceDtoSchema,
   UpdateTrainingSeriesDtoSchema,
 } from "./contracts/trainings.js";
+import {
+  CreatePollDtoSchema,
+  PollAudiencePreviewDtoSchema,
+  PollAudiencePreviewRequestDtoSchema,
+  PollCategoryListDtoSchema,
+  PollDtoSchema,
+  PollListDtoSchema,
+  PollRecipientListDtoSchema,
+  PollResultsDtoSchema,
+  UpdatePollDtoSchema,
+} from "./contracts/polls.js";
 import { CoachTaskHistoryDtoSchema, CoachTaskListDtoSchema, CoachTaskWeekDtoSchema, CreateCoachTaskDtoSchema, MyCoachChecklistDtoSchema, UpdateCoachTaskDtoSchema } from "./contracts/coach-tasks.js";
 import {
   AvailabilityResponseResultDtoSchema,
@@ -1479,6 +1490,44 @@ registry.registerPath({ method: "post", path: "/v1/public/clubs/{clubSlug}/team-
   registry.registerPath({ method: "get", path: pub, request: { params: clubSlugParam, query: weekQuery }, responses: { 200: jsonResponse("Ma checklist de la semaine", MyCoachChecklistDtoSchema), ...errorResponses, ...validationResponses } });
   registry.registerPath({ method: "put", path: `${pub}/{taskId}/done`, request: { params: pubTaskParams, ...body(CoachTaskWeekDtoSchema) }, responses: { 200: jsonResponse("Tâche cochée ; checklist à jour", MyCoachChecklistDtoSchema), ...errorResponses, ...validationResponses } });
   registry.registerPath({ method: "delete", path: `${pub}/{taskId}/done`, request: { params: pubTaskParams, query: weekQuery }, responses: { 200: jsonResponse("Tâche décochée ; checklist à jour", MyCoachChecklistDtoSchema), ...errorResponses, ...validationResponses } });
+}
+
+// ─── Sondages du club (espace admin) ────────────────────────────────────────
+{
+  const body = (schema: z.ZodTypeAny) => ({ body: { content: { "application/json": { schema } } } });
+  const base = "/v1/clubs/{clubId}/polls";
+  const pollParams = clubIdParam.extend({ pollId: z.string().uuid() });
+  const manager = { 403: jsonResponse("Réservé à club_admin et correspondant_club (POLL_MANAGER_REQUIRED)", ErrorEnvelopeSchema) };
+  const categoriesParam = z.string().optional().openapi({ description: "Catégories séparées par des virgules ; `_none` = Sans catégorie. Toute autre valeur inconnue : 400 UNKNOWN_CATEGORY" });
+  const recipientQuery = z.object({
+    status: z.string().optional().openapi({ description: "no_response, answered, unreachable ou option:<id>" }),
+    categories: categoriesParam,
+    q: z.string().optional(),
+  });
+  registry.registerPath({ method: "get", path: `${base}/categories`, security: bearerAuth, request: { params: clubIdParam }, responses: { 200: jsonResponse("Catégories ayant au moins un licencié actif", PollCategoryListDtoSchema), ...errorResponses, ...manager } });
+  registry.registerPath({ method: "get", path: base, security: bearerAuth, request: { params: clubIdParam }, responses: { 200: jsonResponse("Sondages du club", PollListDtoSchema), ...errorResponses, ...manager } });
+  registry.registerPath({ method: "post", path: base, security: bearerAuth, request: { params: clubIdParam, ...body(CreatePollDtoSchema) }, responses: { 201: jsonResponse("Brouillon créé", PollDtoSchema), ...errorResponses, ...manager, ...validationResponses } });
+  registry.registerPath({ method: "post", path: `${base}/audience-preview`, security: bearerAuth, request: { params: clubIdParam, ...body(PollAudiencePreviewRequestDtoSchema) }, responses: { 200: jsonResponse("Effectifs de l'audience", PollAudiencePreviewDtoSchema), ...errorResponses, ...manager, ...validationResponses } });
+  registry.registerPath({ method: "get", path: `${base}/{pollId}`, security: bearerAuth, request: { params: pollParams }, responses: { 200: jsonResponse("Sondage", PollDtoSchema), ...errorResponses, ...manager } });
+  registry.registerPath({ method: "patch", path: `${base}/{pollId}`, security: bearerAuth, request: { params: pollParams, ...body(UpdatePollDtoSchema) }, responses: { 200: jsonResponse("Brouillon modifié", PollDtoSchema), ...errorResponses, ...manager, ...validationResponses } });
+  registry.registerPath({ method: "delete", path: `${base}/{pollId}`, security: bearerAuth, request: { params: pollParams }, responses: { 204: { description: "Brouillon supprimé" }, ...errorResponses, ...manager, ...validationResponses } });
+  registry.registerPath({ method: "post", path: `${base}/{pollId}/send`, security: bearerAuth, request: { params: pollParams }, responses: { 200: jsonResponse("Sondage envoyé, destinataires figés", PollDtoSchema), ...errorResponses, ...manager, ...validationResponses } });
+  registry.registerPath({ method: "post", path: `${base}/{pollId}/close`, security: bearerAuth, request: { params: pollParams }, responses: { 200: jsonResponse("Sondage clos", PollDtoSchema), ...errorResponses, ...manager, ...validationResponses } });
+  registry.registerPath({ method: "get", path: `${base}/{pollId}/results`, security: bearerAuth, request: { params: pollParams, query: z.object({ categories: categoriesParam }) }, responses: { 200: jsonResponse("Résultats", PollResultsDtoSchema), ...errorResponses, ...manager, ...validationResponses } });
+  registry.registerPath({
+    method: "get",
+    path: `${base}/{pollId}/recipients`,
+    security: bearerAuth,
+    request: { params: pollParams, query: recipientQuery.extend({ cursor: z.string().optional(), limit: z.string().optional().openapi({ description: "1 à 200, défaut 50" }) }) },
+    responses: { 200: jsonResponse("Destinataires, paginés", PollRecipientListDtoSchema), ...errorResponses, ...manager, ...validationResponses },
+  });
+  registry.registerPath({
+    method: "get",
+    path: `${base}/{pollId}/export.csv`,
+    security: bearerAuth,
+    request: { params: pollParams, query: recipientQuery },
+    responses: { 200: { description: "CSV (UTF-8 avec BOM) des destinataires et de leurs réponses", content: { "text/csv": { schema: z.string() } } }, ...errorResponses, 403: jsonResponse("Réservé à club_admin (POLL_EXPORT_ADMIN_ONLY)", ErrorEnvelopeSchema), ...validationResponses },
+  });
 }
 
 export function generateOpenApiDocument() {
