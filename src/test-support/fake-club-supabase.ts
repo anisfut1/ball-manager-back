@@ -332,6 +332,14 @@ export interface FakeClubSupabaseState {
   coachTasks: FakeRow[];
   coachTaskCompletions: FakeRow[];
   coachTaskEvents: FakeRow[];
+  /** Sondages du club (supabase/migrations/20261212170000_club_polls.sql). */
+  clubPolls: FakeRow[];
+  clubPollOptions: FakeRow[];
+  clubPollRecipients: FakeRow[];
+  clubPollResponses: FakeRow[];
+  responseReminders: FakeRow[];
+  /** `rpc("reachable_licencie_ids")` : appels reçus. */
+  reachableLicencieIdsCalls: { p_club_id: string; p_licencie_ids: string[] | null }[];
   /** `auth.admin` simulé : utilisateurs Auth (id → email) et suppressions reçues. */
   authUsers: { id: string; email: string }[];
   deletedAuthUsers: string[];
@@ -414,6 +422,12 @@ export function makeFakeClubSupabaseState(overrides: Partial<FakeClubSupabaseSta
     coachTasks: [],
     coachTaskCompletions: [],
     coachTaskEvents: [],
+    clubPolls: [],
+    clubPollOptions: [],
+    clubPollRecipients: [],
+    clubPollResponses: [],
+    responseReminders: [],
+    reachableLicencieIdsCalls: [],
     authUsers: [],
     deletedAuthUsers: [],
     notificationOutbox: [],
@@ -650,6 +664,32 @@ function fakeAccountPushTargets(state: FakeClubSupabaseState, args: { p_club_id:
   };
   const rows = state.accountPushTokens.filter((t) => t.club_id === args.p_club_id && args.p_user_ids.includes(t.user_id as string) && !t.revoked_at && valid(t));
   return { data: rows.map((t) => ({ token: t.token, environment: t.environment, platform: t.platform })), error: null };
+}
+
+/**
+ * Imite supabase/migrations/20261212170000_club_polls.sql (`reachable_licencie_ids`) :
+ * lien de compte actif hors `request`, ou session d'appareil valide dont le lien
+ * personnel n'est ni révoqué ni expiré. Une ligne de test sans `expires_at` reste
+ * valide (la colonne réelle est NOT NULL) ; une date nulle ou passée est expirée.
+ */
+function fakeReachableLicencieIds(state: FakeClubSupabaseState, args: { p_club_id: string; p_licencie_ids?: string[] | null }) {
+  state.reachableLicencieIdsCalls.push({ p_club_id: args.p_club_id, p_licencie_ids: args.p_licencie_ids ?? null });
+  const now = Date.now();
+  const wanted = args.p_licencie_ids ? new Set(args.p_licencie_ids) : null;
+  const ids = new Set<string>();
+  for (const l of state.accountLinks) {
+    if (l.club_id === args.p_club_id && l.status === "active" && l.source !== "request") ids.add(l.licencie_id as string);
+  }
+  for (const g of state.deviceSessionGrants) {
+    if (g.club_id !== args.p_club_id) continue;
+    const token = state.publicTokens.find((t) => t.id === g.token_id && t.club_id === args.p_club_id);
+    const session = state.deviceSessions.find((s) => s.id === g.session_id && s.club_id === args.p_club_id);
+    if (!token || !session) continue;
+    const tokenLive = !token.revoked_at && (token.expires_at === undefined || (token.expires_at !== null && Date.parse(token.expires_at) > now));
+    const sessionLive = !session.revoked_at && Date.parse(session.expires_at as string) > now;
+    if (tokenLive && sessionLive) ids.add(g.licencie_id as string);
+  }
+  return { data: [...ids].filter((id) => !wanted || wanted.has(id)), error: null };
 }
 
 /**
@@ -1281,6 +1321,24 @@ export function buildFakeClubSupabase(state: FakeClubSupabaseState): any {
           return mutableTable(() => state.coachTaskEvents, (rows) => (state.coachTaskEvents = rows));
         case "coach_task_completions":
           return mutableTable(() => state.coachTaskCompletions, (rows) => (state.coachTaskCompletions = rows), { unique: (row, rows) => rows.some((r) => r.task_id === row.task_id && r.licencie_id === row.licencie_id && r.week_start === row.week_start) });
+        case "club_polls":
+          return mutableTable(() => state.clubPolls, (rows) => (state.clubPolls = rows), {
+            defaults: () => ({ scope: "club", details: null, status: "draft", audience_categories: [], audience_no_category: false, audience_team_ids: [], created_by: null, created_by_licencie_id: null, targeted_count: null, reachable_count: null, sent_at: null, closed_at: null, updated_at: fakeNow() }),
+          });
+        case "club_poll_options":
+          return mutableTable(() => state.clubPollOptions, (rows) => (state.clubPollOptions = rows), { unique: (row, rows) => rows.some((r) => r.poll_id === row.poll_id && r.position === row.position) });
+        case "club_poll_recipients":
+          return mutableTable(() => state.clubPollRecipients, (rows) => (state.clubPollRecipients = rows), {
+            defaults: () => ({ category: null, team_id: null }),
+            unique: (row, rows) => rows.some((r) => r.poll_id === row.poll_id && r.licencie_id === row.licencie_id),
+          });
+        case "club_poll_responses":
+          return mutableTable(() => state.clubPollResponses, (rows) => (state.clubPollResponses = rows), {
+            defaults: () => ({ option_ids: null, text_answer: null, answered_by_user_id: null, answered_at: fakeNow(), updated_at: fakeNow() }),
+            unique: (row, rows) => rows.some((r) => r.poll_id === row.poll_id && r.licencie_id === row.licencie_id),
+          });
+        case "response_reminders":
+          return mutableTable(() => state.responseReminders, (rows) => (state.responseReminders = rows), { defaults: () => ({ sent_by: null, recipient_count: 0 }) });
         case "account_push_tokens":
           return mutableTable(() => state.accountPushTokens, (rows) => (state.accountPushTokens = rows), { defaults: () => ({ revoked_at: null, revoked_reason: null, platform: "ios" }) });
         case "notification_outbox":
@@ -1350,6 +1408,7 @@ export function buildFakeClubSupabase(state: FakeClubSupabaseState): any {
     },
     rpc(fn: string, args?: { p_club_id?: string; p_integration?: string; p_licencie_ids?: string[]; p_user_ids?: string[] }) {
       if (fn === "account_push_targets") return Promise.resolve(fakeAccountPushTargets(state, args as { p_club_id: string; p_user_ids: string[] }));
+      if (fn === "reachable_licencie_ids") return Promise.resolve(fakeReachableLicencieIds(state, args as { p_club_id: string; p_licencie_ids?: string[] | null }));
       if (fn === "delete_licencie_access") return Promise.resolve(fakeDeleteLicencieAccess(state, args as { p_club_id: string; p_licencie_ids: string[] }));
       if (fn === "is_platform_admin") return Promise.resolve({ data: state.isPlatformAdmin, error: null });
       if (fn === "try_acquire_sync_lock") {

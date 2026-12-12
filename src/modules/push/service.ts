@@ -39,7 +39,9 @@ export type NotificationKind =
   | "ACCESS_REQUEST"
   | "MATCH_REMINDER"
   | "TRAINING_REMINDER"
-  | "TRAINING_RESPONSE_REMINDER";
+  | "TRAINING_RESPONSE_REMINDER"
+  | "POLL_NEW"
+  | "POLL_REMINDER";
 
 export const OUTBOX_MAX_ATTEMPTS = 5;
 /** Une notification qui n'a pas pu partir en 24 h n'a plus d'intérêt (convocation déjà vue sur le site…). */
