@@ -3,6 +3,7 @@ import { paths } from "../../links/links.js";
 import { logError } from "../../logger.js";
 import { localDateKey, localTimeKey, zonedWallClock } from "../../util/timezone.js";
 import { staffLicencieIds } from "./hooks.js";
+import { awaitingTrainingResponse } from "../reminders/training.js";
 import { notify, type NotificationInput } from "./service.js";
 
 /**
@@ -178,11 +179,12 @@ async function trainingReminders(db: DbClient, club: { id: string; timezone: str
   const roster = (rosterRows ?? []) as { id: string; team_id: string }[];
   const responses = (responseRows ?? []) as { occurrence_id: string; licencie_id: string; response: string }[];
   const out: Planned[] = [];
+  // Sans réponse : même règle que la relance manuelle (les coachs de l'équipe ne sont pas interrogés).
+  const awaiting = await awaitingTrainingResponse(db, club.id, occurrences.filter((o) => within(o.starts_at, now, REMINDER_WINDOWS.trainingResponse)));
 
   for (const occurrence of occurrences) {
     const players = roster.filter((l) => l.team_id === occurrence.team_id).map((l) => l.id);
     const mine = responses.filter((r) => r.occurrence_id === occurrence.id);
-    const answered = new Set(mine.map((r) => r.licencie_id));
     const absent = new Set(mine.filter((r) => r.response === "ABSENT").map((r) => r.licencie_id));
     const when = whenLabel(occurrence.starts_at, now, club.timezone);
     const path = (slug: string) => paths.training(slug, { id: occurrence.id, teamId: occurrence.team_id }, "family");
@@ -191,7 +193,7 @@ async function trainingReminders(db: DbClient, club: { id: string; timezone: str
       out.push({
         kind: "TRAINING_RESPONSE_REMINDER",
         dedupeKey: `training-response:${occurrence.id}`,
-        licencieIds: players.filter((id) => !answered.has(id)),
+        licencieIds: awaiting.get(occurrence.id) ?? [],
         title: "Présent ou absent ?",
         body: `Entraînement ${when} : indique au coach si tu seras là.`,
         path,

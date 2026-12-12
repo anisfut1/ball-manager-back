@@ -79,6 +79,17 @@ describe("rappels d'entraînement", () => {
     expect(byKey("training-response:o1")).toHaveLength(1);
     expect(byKey("training-reminder:")).toHaveLength(0); // trop tôt pour le rappel du jour
   });
+  it("un coach-joueur de l'équipe, sans réponse, ne reçoit pas le rappel de réponse (ni le rappel du jour, qui garde l'effectif complet)", async () => {
+    const COACH_PLAYER = "44444444-4444-4444-8444-000000000011";
+    state.licencies.push(lic(COACH_PLAYER, "Coralie", { public_coach: true, coached_team_ids: [U15] }));
+    state.trainingOccurrences = [{ id: "o1", club_id: CLUB.id, team_id: U15, starts_at: "2026-12-05T09:00:00Z", status: "scheduled" }];
+    await runReminders(db());
+    expect([...byKey("training-response:o1")[0]!.licencie_ids].sort()).toEqual([LINA, HUGO, EMMA].sort());
+    // Rappel du jour (« training-reminder ») : fenêtre et effectif inchangés.
+    state.trainingOccurrences = [{ id: "o2", club_id: CLUB.id, team_id: U15, starts_at: "2026-12-04T13:30:00Z", status: "scheduled" }];
+    await runReminders(db(), { now: new Date(NOW.getTime() + 1000) });
+    expect(byKey("training-reminder:o2")[0]!.licencie_ids).toContain(COACH_PLAYER);
+  });
   it("le jour même, 3 h avant : toute l'équipe sauf ceux qui ont dit absent", async () => {
     state.trainingOccurrences = [{ id: "o2", club_id: CLUB.id, team_id: U15, starts_at: "2026-12-04T13:30:00Z", status: "scheduled" }];
     state.trainingResponses = [{ id: "r1", club_id: CLUB.id, occurrence_id: "o2", licencie_id: HUGO, response: "ABSENT" }];
