@@ -3,6 +3,7 @@ import type { ClubRole, Database } from "../../db/types.js";
 import { badRequest, conflict, notFound } from "../../api-error.js";
 import { paths } from "../../links/links.js";
 import { notify } from "../push/service.js";
+import { recordReminder, reminderDedupeKey, reminderRecipients, reminderStatus } from "../reminders/service.js";
 import { formatTeamNameWithGender } from "../../util/team-name.js";
 import type {
   CreatePollDto,
@@ -11,6 +12,8 @@ import type {
   PollDto,
   PollRecipientDto,
   PollRecipientListDto,
+  PollRemindDto,
+  PollRemindResultDto,
   PollResultsDto,
   UpdatePollDto,
 } from "../../contracts/polls.js";
@@ -38,7 +41,6 @@ export interface PollCtx {
 
 export const POLL_MIN_OPTIONS = 2;
 export const POLL_MAX_OPTIONS = 20;
-export const POLL_MAX_REMINDERS = 3;
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PAGE_SIZE = 1000;
@@ -551,9 +553,62 @@ export async function pollResults(ctx: PollCtx, pollId: string, filter: { catego
         ...awaiting(group),
         options: countOptions(options, group),
       })),
-    // Les relances arrivent avec un lot ultérieur : rien d'envoyé pour l'instant.
-    reminders: { used: 0, max: POLL_MAX_REMINDERS, history: [] },
+    reminders: await pollReminders(ctx, row.id, all),
   };
+}
+
+const pollSubject = (ctx: PollCtx, pollId: string) => ({ clubId: ctx.clubId, subjectType: "club_poll" as const, subjectId: pollId });
+
+/** Historique des relances ; `answeredSince` = relancés qui ont répondu APRÈS la relance. */
+async function pollReminders(ctx: PollCtx, pollId: string, entries: readonly Entry[]): Promise<PollResultsDto["reminders"]> {
+  const subject = pollSubject(ctx, pollId);
+  const [status, recipients] = await Promise.all([reminderStatus(ctx.db, subject), reminderRecipients(ctx.db, subject)]);
+  const answeredAt = new Map(entries.filter((e) => e.response).map((e) => [e.recipient.licencie_id, Date.parse(e.response!.answered_at)]));
+  return {
+    ...status,
+    history: status.history.map((h) => ({
+      ...h,
+      recipients: h.count,
+      answeredSince: (recipients.get(h.id) ?? []).filter((id) => (answeredAt.get(id) ?? -Infinity) > Date.parse(h.at)).length,
+    })),
+  };
+}
+
+/** Texte de la relance : jamais la question ni le message du responsable (écran verrouillé). */
+export const POLL_REMINDER_TITLE = "Réponse attendue";
+export const POLL_REMINDER_BODY = "Le club attend ta réponse à un sondage.";
+
+/**
+ * Relance les destinataires JOIGNABLES qui n'ont pas répondu, éventuellement
+ * restreints à des catégories et/ou des licenciés. Un identifiant non éligible
+ * est ignoré ; s'il ne reste personne : 409 `NOTHING_TO_REMIND`.
+ */
+export async function remindPoll(ctx: PollCtx, pollId: string, dto: PollRemindDto, now: Date = new Date()): Promise<PollRemindResultDto> {
+  const row = await loadPoll(ctx, pollId);
+  if (row.status === "draft") throw conflict("Ce sondage n'est pas encore envoyé.", "POLL_NOT_SENT");
+  if (!isOpen(row, now)) throw conflict("Ce sondage est clos.", "POLL_CLOSED");
+
+  const all = await loadEntries(ctx, row.id);
+  const categories = await checkFilterCategories(ctx, all, dto.categories);
+  const wanted = dto.licencieIds ? new Set(dto.licencieIds) : null;
+  const targets = all
+    .filter((e) => e.recipient.reachable && !e.response)
+    .filter((e) => !categories || categories.has(e.recipient.category))
+    .filter((e) => !wanted || wanted.has(e.recipient.licencie_id))
+    .map((e) => e.recipient.licencie_id);
+  if (targets.length === 0) throw conflict("Personne à relancer : tous les joignables ont répondu.", "NOTHING_TO_REMIND");
+
+  const reminder = await recordReminder(ctx.db, { ...pollSubject(ctx, row.id), licencieIds: targets, sentByUserId: ctx.userId, sentByLicencieId: await creatorLicencieId(ctx), message: dto.message, now });
+  await notify(ctx.db, {
+    clubId: ctx.clubId,
+    kind: "POLL_REMINDER",
+    dedupeKey: reminderDedupeKey(reminder.id),
+    licencieIds: targets,
+    title: POLL_REMINDER_TITLE,
+    body: POLL_REMINDER_BODY,
+    path: (slug) => paths.poll(slug, row.id),
+  });
+  return { reminded: targets.length, reminders: await reminderStatus(ctx.db, pollSubject(ctx, row.id), now) };
 }
 
 function toRecipientDto(entry: Entry, options: readonly OptionRow[]): PollRecipientDto {

@@ -1,7 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildFakeClubSupabase, makeFakeClubSupabaseState, type FakeClubSupabaseState, type FakeLicencieRow } from "../../test-support/fake-club-supabase.js";
 import { resetRateLimits } from "../../security/rate-limit.js";
-import type { PollDto, PollRecipientListDto, PollResultsDto } from "../../contracts/polls.js";
+import type { PollDto, PollRecipientListDto, PollRemindResultDto, PollResultsDto } from "../../contracts/polls.js";
 
 /** Sondages du club, espace admin. Données fictives. */
 let state: FakeClubSupabaseState;
@@ -416,7 +416,7 @@ describe("résultats", () => {
     const all = await json<PollResultsDto>(await polls(`/${sent.id}/results`));
     expect(all.totals).toEqual({ targeted: 6, reachable: 3, unreachable: 3, answered: 3, noResponse: 0, unreachableNoResponse: 3 });
     expect(all.options.map((o) => [o.label, o.count])).toEqual([["Vendredi", 2], ["Samedi", 1]]);
-    expect(all.reminders).toEqual({ used: 0, max: 3, history: [] });
+    expect(all.reminders).toEqual({ used: 0, max: 3, nextAllowedAt: null, history: [] });
     expect(all.byCategory.map((c) => [c.category, c.label, c.targeted, c.reachable, c.answered])).toEqual([
       ["U9", "U9", 1, 0, 0],
       ["U11", "U11", 2, 0, 0],
@@ -571,5 +571,150 @@ describe("compteurs : seuls les joignables sans réponse restent à relancer", (
     expect(await total("answered")).toBe(2);
     const noResponse = await json<PollRecipientListDto>(await polls(`/${POLL}/recipients?status=no_response&limit=200`));
     expect(noResponse.recipients.every((r) => r.reachable && r.response === null)).toBe(true);
+  });
+});
+
+describe("relance des joignables sans réponse", () => {
+  // Départ = maintenant (les liens et sessions du jeu d'essai expirent par rapport à l'horloge réelle).
+  let base = new Date();
+  const hours = (n: number) => new Date(base.getTime() + n * 3_600_000);
+  const remind = (pollId: string, body: Record<string, unknown> = {}, as = "admin") => polls(`/${pollId}/remind`, { method: "POST", body, as });
+  const sent = () => (notifyMock.mock.calls as unknown as [unknown, { kind: string; dedupeKey: string; licencieIds: string[]; title: string; body: string; path: (slug: string) => string }][]).map((c) => c[1]).filter((n) => n.kind === "POLL_REMINDER");
+
+  beforeEach(() => {
+    base = new Date();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(base);
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("enregistre la relance (joignables sans réponse seulement) et notifie sans texte libre", async () => {
+    const poll = await sentPoll();
+    answer(poll.id, ANA, { option_ids: [poll.options[0]!.id] });
+    const res = await remind(poll.id, { message: "  MESSAGE-SENTINELLE  " });
+    expect(res.status).toBe(200);
+    const body = await json<PollRemindResultDto>(res);
+    expect(body.reminded).toBe(2);
+    // Cléo, Dan et Fay ne sont pas joignables ; Ana a répondu.
+    expect(state.responseReminders).toHaveLength(1);
+    const row = state.responseReminders[0]!;
+    expect(row).toMatchObject({ club_id: CLUB_A.id, subject_type: "club_poll", subject_id: poll.id, automatic: false, sent_by_user_id: "admin", message: "MESSAGE-SENTINELLE" });
+    expect([...(row.licencie_ids as string[])].sort()).toEqual([BEN, EVA].sort());
+
+    const [notification] = sent();
+    expect(sent()).toHaveLength(1);
+    expect(notification).toMatchObject({ dedupeKey: `reminder:${row.id}`, title: "Réponse attendue", body: "Le club attend ta réponse à un sondage." });
+    expect([...notification!.licencieIds].sort()).toEqual([BEN, EVA].sort());
+    expect(notification!.path("club-a")).toBe(`/c/club-a/sondages/${poll.id}`);
+    expect(JSON.stringify(notifyMock.mock.calls.map((c) => (c as unknown as [unknown, unknown])[1]))).not.toContain("MESSAGE-SENTINELLE");
+    expect(body.reminders.history[0]).toMatchObject({ automatic: false, count: 2, message: "MESSAGE-SENTINELLE" });
+  });
+
+  it("12 h entre deux relances (409 REMIND_TOO_SOON + nextAllowedAt), 3 au plus (REMIND_LIMIT_REACHED)", async () => {
+    const poll = await sentPoll();
+    expect((await remind(poll.id)).status).toBe(200);
+    vi.setSystemTime(hours(11));
+    const early = await remind(poll.id);
+    expect(early.status).toBe(409);
+    expect(await early.json()).toMatchObject({ error: { code: "REMIND_TOO_SOON", details: { nextAllowedAt: hours(12).toISOString() } } });
+    vi.setSystemTime(hours(12));
+    expect((await remind(poll.id)).status).toBe(200);
+    vi.setSystemTime(hours(24));
+    expect((await remind(poll.id)).status).toBe(200);
+    vi.setSystemTime(hours(40));
+    const fourth = await remind(poll.id);
+    expect(fourth.status).toBe(409);
+    expect(await errorCode(fourth)).toBe("REMIND_LIMIT_REACHED");
+    expect(state.responseReminders).toHaveLength(3);
+    expect(sent()).toHaveLength(3);
+  });
+
+  it("filtre par catégorie (`null` = Sans catégorie) et par sélection ; un identifiant non éligible est ignoré", async () => {
+    const poll = await sentPoll();
+    const targets = () => [...(state.responseReminders.at(-1)!.licencie_ids as string[])].sort();
+    expect((await remind(poll.id, { categories: ["Seniors"] })).status).toBe(200);
+    expect(targets()).toEqual([EVA]);
+    vi.setSystemTime(hours(13));
+    expect((await remind(poll.id, { categories: [null] })).status).toBe(200);
+    expect(targets()).toEqual([BEN]);
+    vi.setSystemTime(hours(26));
+    expect((await remind(poll.id, { licencieIds: [BEN, CLEO, ZOE] })).status).toBe(200);
+    expect(targets()).toEqual([BEN]);
+    vi.setSystemTime(hours(40));
+    const unknown = await remind(poll.id, { categories: ["U7"] });
+    expect(unknown.status).toBe(400);
+  });
+
+  it("aucun éligible → 409 NOTHING_TO_REMIND, sans ligne ni notification", async () => {
+    const poll = await sentPoll();
+    for (const body of [{ licencieIds: [CLEO] }, { licencieIds: [ZOE] }, { categories: ["U9"] }]) {
+      const res = await remind(poll.id, body);
+      expect(res.status).toBe(409);
+      expect(await errorCode(res)).toBe("NOTHING_TO_REMIND");
+    }
+    for (const id of [ANA, BEN, EVA]) answer(poll.id, id, { option_ids: [poll.options[0]!.id] });
+    expect(await errorCode(await remind(poll.id))).toBe("NOTHING_TO_REMIND");
+    expect(state.responseReminders).toHaveLength(0);
+    expect(sent()).toHaveLength(0);
+  });
+
+  it("brouillon → 409 POLL_NOT_SENT ; clos à la main ou échu → 409 POLL_CLOSED", async () => {
+    const draft = await createPoll();
+    expect(await errorCode(await remind(draft.id))).toBe("POLL_NOT_SENT");
+    const closed = await sentPoll();
+    await polls(`/${closed.id}/close`, { method: "POST" });
+    expect(await errorCode(await remind(closed.id))).toBe("POLL_CLOSED");
+    const expiring = await sentPoll();
+    vi.setSystemTime(new Date(Date.parse(expiring.closesAt) + 1000));
+    expect(await errorCode(await remind(expiring.id))).toBe("POLL_CLOSED");
+    expect(state.responseReminders).toHaveLength(0);
+  });
+
+  it("rôles : club_admin et correspondant_club 200 ; coach, joueur, parent et tables 403 POLL_MANAGER_REQUIRED", async () => {
+    const poll = await sentPoll();
+    expect((await remind(poll.id, {}, "corr")).status).toBe(200);
+    for (const who of ["coach", "joueur", "parent", "tables"]) {
+      const res = await remind(poll.id, {}, who);
+      expect(res.status, who).toBe(403);
+      expect(await errorCode(res)).toBe("POLL_MANAGER_REQUIRED");
+    }
+    expect(state.responseReminders).toHaveLength(1);
+  });
+
+  it("message de plus de 300 caractères → 400 ; vide → null", async () => {
+    const poll = await sentPoll();
+    expect((await remind(poll.id, { message: "x".repeat(301) })).status).toBe(400);
+    expect((await remind(poll.id, { message: "   " })).status).toBe(200);
+    expect(state.responseReminders[0]!.message).toBeNull();
+  });
+
+  it("results.reminders : historique, auteur, answeredSince exact (réponses postérieures à CHAQUE relance)", async () => {
+    const poll = await sentPoll();
+    const option = poll.options[0]!.id;
+    const answerAt = (id: string, at: Date) => state.clubPollResponses.push({ poll_id: poll.id, club_id: CLUB_A.id, licencie_id: id, option_ids: [option], text_answer: null, answered_via: "account", answered_at: at.toISOString() });
+    await remind(poll.id, { message: "Premier rappel" }); // t = 0 : Ana, Ben et Eva
+    answerAt(BEN, hours(1));
+    vi.setSystemTime(hours(13));
+    await remind(poll.id); // t = 13 h : Ana et Eva
+    answerAt(EVA, hours(14));
+    vi.setSystemTime(hours(15));
+
+    const results = await json<PollResultsDto>(await polls(`/${poll.id}/results`));
+    expect(results.reminders).toMatchObject({ used: 2, max: 3, nextAllowedAt: hours(25).toISOString() });
+    expect(results.reminders.history.map((h) => [h.at, h.count, h.recipients, h.answeredSince, h.automatic])).toEqual([
+      [hours(13).toISOString(), 2, 2, 1, false], // Ana et Eva ; seule Eva a répondu depuis
+      [hours(0).toISOString(), 3, 3, 2, false], // Ana, Ben et Eva ; Ben et Eva ont répondu depuis
+    ]);
+    expect(results.reminders.history[1]!.message).toBe("Premier rappel");
+    expect(results.totals).toMatchObject({ answered: 2, noResponse: 1 }); // Ana n'a jamais répondu
+  });
+
+  it("sentinelles : ni e-mail, ni téléphone, ni licence dans l'historique ; le message libre n'est que dans l'historique", async () => {
+    const poll = await sentPoll();
+    await remind(poll.id, { message: "MESSAGE-SENTINELLE" });
+    const text = await (await polls(`/${poll.id}/results`)).text();
+    expect(text).toContain("MESSAGE-SENTINELLE");
+    for (const sentinel of SENTINELS) expect(text).not.toContain(sentinel);
+    expect(JSON.stringify(notifyMock.mock.calls.map((c) => (c as unknown as [unknown, unknown])[1]))).not.toContain("MESSAGE-SENTINELLE");
   });
 });

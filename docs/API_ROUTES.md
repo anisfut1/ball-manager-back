@@ -1,7 +1,7 @@
 # Inventaire des routes de l'API
 
 > Fichier **généré** par `npm run docs:routes` (ops/docs/generate-routes-doc.ts) — ne pas modifier à la main.
-> 242 routes montées dans le code, 234 décrites dans le contrat OpenAPI (`/openapi.json`, `/docs`).
+> 243 routes montées dans le code, 235 décrites dans le contrat OpenAPI (`/openapi.json`, `/docs`).
 
 Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits vérifiés par club ; **Public** = sans compte ; **Public (lien perso si action)** = lecture libre, écriture avec le jeton du lien personnel ; **Secret cron** = `CRON_SECRET`.
 
@@ -152,6 +152,7 @@ Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits v
 | POST | `/v1/clubs/:clubId/polls/:pollId/close` | Compte connecté | Sondage clos |
 | GET | `/v1/clubs/:clubId/polls/:pollId/export.csv` | Compte connecté | CSV (UTF-8 avec BOM) des destinataires et de leurs réponses |
 | GET | `/v1/clubs/:clubId/polls/:pollId/recipients` | Compte connecté | Destinataires, paginés |
+| POST | `/v1/clubs/:clubId/polls/:pollId/remind` | Compte connecté | Joignables sans réponse relancés ; historique à jour |
 | GET | `/v1/clubs/:clubId/polls/:pollId/results` | Compte connecté | Résultats |
 | POST | `/v1/clubs/:clubId/polls/:pollId/send` | Compte connecté | Sondage envoyé, destinataires figés |
 | POST | `/v1/clubs/:clubId/polls/audience-preview` | Compte connecté | Effectifs de l'audience |

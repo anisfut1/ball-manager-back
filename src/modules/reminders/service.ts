@@ -137,5 +137,10 @@ export async function recordReminder(db: DbClient, input: RecordReminderInput): 
   return { id: (data as { id: string }).id, createdAt, message };
 }
 
+/** Personnes relancées par ligne (id de ligne → `licencie_ids`), pour qui veut croiser avec les réponses (ex. `answeredSince`). */
+export async function reminderRecipients(db: DbClient, subject: ReminderSubject): Promise<Map<string, string[]>> {
+  return new Map((await loadRows(db, subject)).map((r) => [r.id, r.licencie_ids ?? []]));
+}
+
 /** Clé d'idempotence de la notification d'une relance manuelle. */
 export const reminderDedupeKey = (reminderId: string): string => `reminder:${reminderId}`;

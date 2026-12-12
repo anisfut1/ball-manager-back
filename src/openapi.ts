@@ -154,6 +154,8 @@ import {
   PollPublicDetailDtoSchema,
   PollPublicRequestDtoSchema,
   PollRecipientListDtoSchema,
+  PollRemindDtoSchema,
+  PollRemindResultDtoSchema,
   PollRespondDtoSchema,
   PollResultsDtoSchema,
   UpdatePollDtoSchema,
@@ -1516,6 +1518,19 @@ registry.registerPath({ method: "post", path: "/v1/public/clubs/{clubSlug}/team-
   registry.registerPath({ method: "delete", path: `${base}/{pollId}`, security: bearerAuth, request: { params: pollParams }, responses: { 204: { description: "Brouillon supprimé" }, ...errorResponses, ...manager, ...validationResponses } });
   registry.registerPath({ method: "post", path: `${base}/{pollId}/send`, security: bearerAuth, request: { params: pollParams }, responses: { 200: jsonResponse("Sondage envoyé, destinataires figés", PollDtoSchema), ...errorResponses, ...manager, ...validationResponses } });
   registry.registerPath({ method: "post", path: `${base}/{pollId}/close`, security: bearerAuth, request: { params: pollParams }, responses: { 200: jsonResponse("Sondage clos", PollDtoSchema), ...errorResponses, ...manager, ...validationResponses } });
+  registry.registerPath({
+    method: "post",
+    path: `${base}/{pollId}/remind`,
+    security: bearerAuth,
+    request: { params: pollParams, ...body(PollRemindDtoSchema) },
+    responses: {
+      200: jsonResponse("Joignables sans réponse relancés ; historique à jour", PollRemindResultDtoSchema),
+      ...errorResponses,
+      ...manager,
+      ...validationResponses,
+      409: jsonResponse("POLL_NOT_SENT, POLL_CLOSED, NOTHING_TO_REMIND, REMIND_TOO_SOON (`error.details.nextAllowedAt`) ou REMIND_LIMIT_REACHED", ErrorEnvelopeSchema),
+    },
+  });
   registry.registerPath({ method: "get", path: `${base}/{pollId}/results`, security: bearerAuth, request: { params: pollParams, query: z.object({ categories: categoriesParam }) }, responses: { 200: jsonResponse("Résultats", PollResultsDtoSchema), ...errorResponses, ...manager, ...validationResponses } });
   registry.registerPath({
     method: "get",
