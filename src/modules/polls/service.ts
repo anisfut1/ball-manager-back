@@ -56,6 +56,8 @@ type PollRow = {
   audience_no_category: boolean;
   audience_team_ids: string[];
   status: "draft" | "sent" | "closed";
+  results_visibility: "staff" | "respondents";
+  auto_remind: boolean;
   targeted_count: number | null;
   reachable_count: number | null;
   sent_at: string | null;
@@ -220,6 +222,8 @@ function toDto(row: PollRow, options: readonly OptionRow[], now: Date): PollDto 
     options: options.filter((o) => o.poll_id === row.id).sort((a, b) => a.position - b.position).map((o) => ({ id: o.id, position: o.position, label: o.label })),
     audience: { type: row.audience_type, categories: [...row.audience_categories, ...(row.audience_no_category ? [null] : [])], teamIds: row.audience_team_ids },
     status: row.status,
+    resultsVisibility: row.results_visibility,
+    autoRemind: row.auto_remind,
     open: isOpen(row, now),
     closesAt: row.closes_at,
     sentAt: row.sent_at,
@@ -307,6 +311,8 @@ export async function createDraft(ctx: PollCtx, dto: CreatePollDto, now: Date = 
       audience_no_category: audience.noCategory,
       audience_team_ids: audience.teamIds,
       closes_at: closesAt,
+      results_visibility: dto.resultsVisibility ?? "staff",
+      auto_remind: dto.autoRemind ?? true,
       created_by: ctx.userId,
       created_by_licencie_id: await creatorLicencieId(ctx),
     })
@@ -332,6 +338,8 @@ export async function updateDraft(ctx: PollCtx, pollId: string, dto: UpdatePollD
   const patch: Database["public"]["Tables"]["club_polls"]["Update"] = { answer_type: answerType, updated_at: now.toISOString() };
   if (dto.question !== undefined) patch.question = dto.question;
   if (dto.details !== undefined) patch.details = dto.details || null;
+  if (dto.resultsVisibility !== undefined) patch.results_visibility = dto.resultsVisibility;
+  if (dto.autoRemind !== undefined) patch.auto_remind = dto.autoRemind;
   if (dto.closesAt !== undefined) patch.closes_at = checkedClosesAt(dto.closesAt, now);
   if (dto.audience !== undefined) {
     const teams = await loadTeams(ctx.db, ctx.clubId);

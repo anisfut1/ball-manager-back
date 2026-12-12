@@ -269,6 +269,33 @@ describe("catégories et brouillons", () => {
     expect((await json<PollDto>(sansCategorie)).audience.categories).toEqual(["U11", null]);
   });
 
+  it("visibilité des résultats et relance automatique : défauts, validation, modification", async () => {
+    const poll = await createPoll();
+    expect(poll).toMatchObject({ resultsVisibility: "staff", autoRemind: true });
+    expect(state.clubPolls[0]).toMatchObject({ results_visibility: "staff", auto_remind: true });
+
+    const bad = await polls("", { method: "POST", body: draftBody({ resultsVisibility: "public" }) });
+    expect(bad.status).toBe(400);
+    expect((await polls("", { method: "POST", body: draftBody({ autoRemind: "oui" }) })).status).toBe(400);
+    expect((await polls(`/${poll.id}`, { method: "PATCH", body: { resultsVisibility: "public" } })).status).toBe(400);
+
+    const explicit = await createPoll({ resultsVisibility: "respondents", autoRemind: false });
+    expect(explicit).toMatchObject({ resultsVisibility: "respondents", autoRemind: false });
+
+    const patched = await json<PollDto>(await polls(`/${poll.id}`, { method: "PATCH", body: { resultsVisibility: "respondents", autoRemind: false } }));
+    expect(patched).toMatchObject({ resultsVisibility: "respondents", autoRemind: false });
+    const list = await json<{ polls: PollDto[] }>(await polls(""));
+    expect(list.polls.find((p) => p.id === poll.id)).toMatchObject({ resultsVisibility: "respondents", autoRemind: false });
+
+    await polls(`/${poll.id}/send`, { method: "POST" });
+    for (const body of [{ resultsVisibility: "staff" }, { autoRemind: true }]) {
+      const res = await polls(`/${poll.id}`, { method: "PATCH", body });
+      expect(res.status).toBe(409);
+      expect(await errorCode(res)).toBe("POLL_ALREADY_SENT");
+    }
+    expect(state.clubPolls.find((p) => p.id === poll.id)).toMatchObject({ results_visibility: "respondents", auto_remind: false });
+  });
+
   it("un sondage envoyé ne se modifie ni ne se supprime plus", async () => {
     const poll = await sentPoll();
     for (const res of [await polls(`/${poll.id}`, { method: "PATCH", body: { question: "Autre ?" } }), await polls(`/${poll.id}`, { method: "DELETE" }), await polls(`/${poll.id}/send`, { method: "POST" })]) {

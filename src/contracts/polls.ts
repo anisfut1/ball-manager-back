@@ -4,6 +4,7 @@ import { z } from "./zod.js";
 
 export const PollAnswerTypeSchema = z.enum(["single", "multiple", "text"]).openapi("PollAnswerType");
 export const PollStatusSchema = z.enum(["draft", "sent", "closed"]).openapi("PollStatus");
+export const PollResultsVisibilitySchema = z.enum(["staff", "respondents"]).openapi("PollResultsVisibility");
 export const PollAudienceTypeSchema = z.enum(["all", "categories", "teams", "staff"]).openapi("PollAudienceType");
 
 /**
@@ -30,6 +31,10 @@ export const CreatePollDtoSchema = z
     /** Fin du sondage (ISO 8601, dans le futur). */
     closesAt: z.string().datetime({ offset: true, message: "closesAt doit être une date ISO 8601." }),
     audience: PollAudienceDtoSchema,
+    /** Qui voit les résultats agrégés : `staff` (défaut) ou aussi les répondants. Jamais de réponses nominatives pour les répondants. */
+    resultsVisibility: PollResultsVisibilitySchema.optional(),
+    /** Relance automatique 48 h avant la clôture (défaut : oui). */
+    autoRemind: z.boolean().optional(),
   })
   .strict()
   .openapi("CreatePollDto");
@@ -55,6 +60,8 @@ export const PollDtoSchema = z
     options: z.array(PollOptionDtoSchema),
     audience: z.object({ type: PollAudienceTypeSchema, categories: z.array(z.string().nullable()), teamIds: z.array(z.string().uuid()) }),
     status: PollStatusSchema,
+    resultsVisibility: PollResultsVisibilitySchema,
+    autoRemind: z.boolean(),
     /** `status = 'sent'` et la date de fin n'est pas passée. */
     open: z.boolean(),
     closesAt: z.string(),
