@@ -1,6 +1,8 @@
 import type { DbClient } from "../../db/client.js";
 import type { ClubRole, Database } from "../../db/types.js";
 import { badRequest, conflict, notFound } from "../../api-error.js";
+import { paths } from "../../links/links.js";
+import { notify } from "../push/service.js";
 import { formatTeamNameWithGender } from "../../util/team-name.js";
 import type {
   CreatePollDto,
@@ -37,6 +39,7 @@ export const POLL_MAX_REMINDERS = 3;
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PAGE_SIZE = 1000;
+const INSERT_CHUNK = 500;
 
 type PollRow = {
   id: string;
@@ -184,6 +187,10 @@ function audiencePeople(people: readonly Person[], audience: Audience): Person[]
     case "teams":
       return people.filter((p) => p.teamId !== null && audience.teamIds.includes(p.teamId));
   }
+}
+
+function audienceOfRow(row: PollRow): Audience {
+  return { type: row.audience_type, categories: row.audience_categories, noCategory: row.audience_no_category, teamIds: row.audience_team_ids };
 }
 
 /** Combien de personnes seraient visées, et combien peuvent voir le sondage. N'écrit rien. */
@@ -343,4 +350,73 @@ export async function deleteDraft(ctx: PollCtx, pollId: string): Promise<void> {
   if (row.status !== "draft") throw conflict("Ce sondage est déjà envoyé : il ne peut plus être supprimé.", "POLL_ALREADY_SENT");
   const { error } = await ctx.db.from("club_polls").delete().eq("id", row.id).eq("club_id", ctx.clubId).eq("status", "draft");
   if (error) throw new Error(`Suppression du sondage échouée : ${error.message}`);
+}
+
+// ─── Envoi et clôture ────────────────────────────────────────────────────────
+
+/** Texte de la notification : jamais la question (visible sur un écran verrouillé). */
+export const POLL_NEW_TITLE = "Sondage du club";
+export const POLL_NEW_BODY = "Le club te pose une question, réponds dans l'app.";
+
+/**
+ * Envoie un brouillon : fige les destinataires (licenciés actifs de l'audience,
+ * avec leur catégorie, leur équipe et « joignable »), passe le sondage en `sent`,
+ * puis prévient les seuls joignables.
+ */
+export async function sendPoll(ctx: PollCtx, pollId: string, now: Date = new Date()): Promise<PollDto> {
+  const row = await loadPoll(ctx, pollId);
+  if (row.status !== "draft") throw conflict("Ce sondage est déjà envoyé.", "POLL_ALREADY_SENT");
+  if (Date.parse(row.closes_at) <= now.getTime()) throw conflict("La date de fin est passée : modifie-la avant d'envoyer.", "POLL_CLOSES_AT_PAST");
+
+  const teams = await loadTeams(ctx.db, ctx.clubId);
+  const people = audiencePeople(await loadPeople(ctx.db, ctx.clubId, teams), audienceOfRow(row));
+  const reachable = await reachableSet(ctx.db, ctx.clubId);
+  const reachableIds = people.filter((p) => reachable.has(p.id)).map((p) => p.id);
+  if (reachableIds.length === 0) throw conflict("Personne ne peut voir ce sondage dans l'app : l'audience est vide.", "POLL_EMPTY_AUDIENCE");
+
+  // Réserve l'envoi d'abord : deux envois simultanés ne figent pas deux fois l'audience.
+  const { data: claimed, error: claimError } = await ctx.db
+    .from("club_polls")
+    .update({ status: "sent", sent_at: now.toISOString(), updated_at: now.toISOString(), targeted_count: people.length, reachable_count: reachableIds.length })
+    .eq("id", row.id)
+    .eq("club_id", ctx.clubId)
+    .eq("status", "draft")
+    .select("id");
+  if (claimError) throw new Error(`Envoi du sondage échoué : ${claimError.message}`);
+  if (!claimed || claimed.length === 0) throw conflict("Ce sondage est déjà envoyé.", "POLL_ALREADY_SENT");
+
+  try {
+    const recipients = people.map((p) => ({ poll_id: row.id, club_id: ctx.clubId, licencie_id: p.id, category: p.category, team_id: p.teamId, reachable: reachable.has(p.id) }));
+    for (let i = 0; i < recipients.length; i += INSERT_CHUNK) {
+      const { error } = await ctx.db.from("club_poll_recipients").insert(recipients.slice(i, i + INSERT_CHUNK));
+      if (error) throw new Error(`Enregistrement des destinataires échoué : ${error.message}`);
+    }
+  } catch (e) {
+    // Retour au brouillon : rien de figé à moitié.
+    await ctx.db.from("club_poll_recipients").delete().eq("poll_id", row.id).eq("club_id", ctx.clubId);
+    await ctx.db.from("club_polls").update({ status: "draft", sent_at: null, targeted_count: null, reachable_count: null }).eq("id", row.id).eq("club_id", ctx.clubId);
+    throw e;
+  }
+
+  await notify(ctx.db, {
+    clubId: ctx.clubId,
+    kind: "POLL_NEW",
+    dedupeKey: `poll:${row.id}:new`,
+    licencieIds: reachableIds,
+    title: POLL_NEW_TITLE,
+    body: POLL_NEW_BODY,
+    path: (slug) => paths.poll(slug, row.id),
+  });
+  return getPoll(ctx, row.id, now);
+}
+
+/** Clôture à la main : `sent` → `closed`. */
+export async function closePoll(ctx: PollCtx, pollId: string, now: Date = new Date()): Promise<PollDto> {
+  const row = await loadPoll(ctx, pollId);
+  if (row.status === "draft") throw conflict("Ce sondage n'est pas encore envoyé.", "POLL_NOT_SENT");
+  if (row.status === "closed") throw conflict("Ce sondage est déjà clos.", "POLL_ALREADY_CLOSED");
+  const { data, error } = await ctx.db.from("club_polls").update({ status: "closed", closed_at: now.toISOString(), updated_at: now.toISOString() }).eq("id", row.id).eq("club_id", ctx.clubId).eq("status", "sent").select("id");
+  if (error) throw new Error(`Clôture du sondage échouée : ${error.message}`);
+  if (!data || data.length === 0) throw conflict("Ce sondage est déjà clos.", "POLL_ALREADY_CLOSED");
+  return getPoll(ctx, row.id, now);
 }
