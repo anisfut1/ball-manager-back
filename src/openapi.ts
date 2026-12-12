@@ -164,6 +164,7 @@ import {
   CreateTeamPollDtoSchema,
   TeamPollListDtoSchema,
   TeamPollRecipientsRequestDtoSchema,
+  TeamPollRemindDtoSchema,
   TeamPollRequestDtoSchema,
   TeamPollResultsRequestDtoSchema,
 } from "./contracts/polls.js";
@@ -1613,6 +1614,18 @@ registry.registerPath({ method: "post", path: "/v1/public/clubs/{clubSlug}/team-
   registry.registerPath({ method: "post", path: `${base}/list`, request: { params: clubSlugParam, ...body(TeamPollRequestDtoSchema) }, responses: { 200: jsonResponse("Sondages d'équipe gérés : ouverts d'abord, puis clos depuis moins de 30 jours", TeamPollListDtoSchema), ...errorResponses, ...validationResponses } });
   registry.registerPath({ method: "post", path: `${base}/{pollId}/results`, request: { params: pollParams, ...body(TeamPollResultsRequestDtoSchema) }, responses: { 200: jsonResponse("Résultats (même contrat que l'admin)", PollResultsDtoSchema), ...errorResponses, ...validationResponses, ...notFoundPoll } });
   registry.registerPath({ method: "post", path: `${base}/{pollId}/recipients`, request: { params: pollParams, ...body(TeamPollRecipientsRequestDtoSchema) }, responses: { 200: jsonResponse("Destinataires, paginés (même contrat que l'admin ; ni e-mail, ni téléphone, ni licence)", PollRecipientListDtoSchema), ...errorResponses, ...validationResponses, ...notFoundPoll } });
+  registry.registerPath({
+    method: "post",
+    path: `${base}/{pollId}/remind`,
+    request: { params: pollParams, ...body(TeamPollRemindDtoSchema) },
+    responses: {
+      200: jsonResponse("Joignables sans réponse relancés ; historique à jour (même contrat que l'admin)", PollRemindResultDtoSchema),
+      ...errorResponses,
+      ...validationResponses,
+      ...notFoundPoll,
+      409: jsonResponse("POLL_CLOSED, NOTHING_TO_REMIND, REMIND_TOO_SOON (`error.details.nextAllowedAt`) ou REMIND_LIMIT_REACHED", ErrorEnvelopeSchema),
+    },
+  });
   registry.registerPath({ method: "post", path: `${base}/{pollId}/close`, request: { params: pollParams, ...body(TeamPollRequestDtoSchema) }, responses: { 200: jsonResponse("Sondage clos", PollDtoSchema), ...errorResponses, ...validationResponses, ...notFoundPoll, 409: jsonResponse("Déjà clos (POLL_ALREADY_CLOSED)", ErrorEnvelopeSchema) } });
 }
 

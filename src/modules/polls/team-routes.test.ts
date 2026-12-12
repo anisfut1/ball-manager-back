@@ -6,7 +6,7 @@ import type { PollDto } from "../../contracts/polls.js";
 
 /** Sondages d'équipe côté coach (espace public). Données fictives. */
 let state: FakeClubSupabaseState;
-const users: Record<string, string> = { coachacct: "coachacct@example.test", req: "req@example.test", p1acct: "p1acct@example.test" };
+const users: Record<string, string> = { coachacct: "coachacct@example.test", req: "req@example.test", p1acct: "p1acct@example.test", webadmin: "webadmin@example.test", holder: "holder@example.test" };
 
 vi.mock("../../auth/jwt.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../auth/jwt.js")>();
@@ -96,6 +96,10 @@ beforeEach(() => {
     accountLinks: [...everyone.filter((id) => id !== P4).map((id) => link(`u-${id}`, id, "personal_link")), link("coachacct", COACH15, "personal_link"), link("req", COACH15, "request"), link("p1acct", P1, "personal_link")],
     publicTokens: everyone.map((id) => ({ id: `tok-${id}`, club_id: CLUB_A.id, licencie_id: id, token_hash: hashPublicToken(tokenOf(id)), email: null, created_at: "2026-01-01T00:00:00Z", revoked_at: null, revoked_by: null })),
   } as Partial<FakeClubSupabaseState>);
+  // Admin web : compte club_admin sans fiche rattachée (son prénom vient du nom d'affichage).
+  state.memberships.push({ id: "m-web", club_id: CLUB_A.id, user_id: "webadmin", status: "active" });
+  state.roles.push({ membership_id: "m-web", role: "club_admin", scope_team_id: null });
+  state.profiles.push({ user_id: "webadmin", display_name: "Wanda Admin" });
 });
 
 afterEach(() => vi.useRealTimers());
@@ -310,7 +314,7 @@ describe("POST /team-polls/:pollId/results, /recipients, /close", () => {
 
     const seen = new Set<string>();
     for (const id of [otherTeam, twoTeams, club, foreignClub, draft, noTeam, FOREIGN_ID, "pas-un-uuid"]) {
-      for (const [path, extra] of [["results", {}], ["recipients", {}], ["close", {}]] as const) {
+      for (const [path, extra] of [["results", {}], ["recipients", {}], ["close", {}], ["remind", {}]] as const) {
         const res = await call(`/${id}/${path}`, { tokens: [tokenOf(COACH15)], ...extra });
         expect([id, path, res.status]).toEqual([id, path, 404]);
         const body = await res.json();
@@ -367,5 +371,84 @@ describe("côté joueur : accueil et réponse", () => {
     await create(COACH15);
     const home = await app.request("/v1/public/clubs/club-a/team-life/action-center", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ tokens: [tokenOf(COACH_PLAYER)] }) });
     expect((await json<{ actions: { type: string }[] }>(home)).actions.filter((a) => a.type === "CLUB_POLL")).toEqual([]);
+  });
+});
+
+// ─── Relance ─────────────────────────────────────────────────────────────────
+
+type RemindBody = { reminded: number; reminders: { used: number; max: number; nextAllowedAt: string | null; history: { automatic: boolean; count: number; message: string | null; by: { kind: string; firstName: string | null } | null }[] } };
+const adminRemind = (pollId: string) => app.request(`/v1/clubs/${CLUB_A.id}/polls/${pollId}/remind`, { method: "POST", headers: { "content-type": "application/json", ...asUser("webadmin") }, body: "{}" });
+const hours = (n: number) => vi.setSystemTime(new Date(NOW.getTime() + n * 3_600_000));
+const reminders = () => notifications().filter((n) => n.kind === "POLL_REMINDER");
+
+describe("POST /team-polls/:pollId/remind", () => {
+  it("relance les joignables sans réponse : fiche du coach, prénom du coach, texte d'équipe, message jamais notifié", async () => {
+    const id = await pollIdOf(await create(COACH15, { question: "QUESTION-SENTINELLE" }));
+    respond(id, P1, [state.clubPollOptions.find((o) => o.poll_id === id)!.id as string]);
+    hours(1);
+    const res = await call(`/${id}/remind`, { tokens: [tokenOf(COACH15)], message: "MESSAGE-SENTINELLE" });
+    expect(res.status).toBe(200);
+    const body = await json<RemindBody>(res);
+    expect(body.reminded).toBe(1);
+    expect(body.reminders).toMatchObject({ used: 1, max: 3 });
+    expect(body.reminders.history[0]).toMatchObject({ automatic: false, count: 1, message: "MESSAGE-SENTINELLE", by: { kind: "licencie", firstName: "Coach-c5" } });
+
+    expect(state.responseReminders[0]).toMatchObject({ subject_type: "club_poll", subject_id: id, sent_by_licencie_id: COACH15, sent_by_user_id: null, licencie_ids: [P2] });
+    expect(reminders()).toHaveLength(1);
+    expect(reminders()[0]).toMatchObject({ title: "Réponse attendue", body: "Ton coach attend ta réponse à un sondage.", licencieIds: [P2] });
+    expect(JSON.stringify(notifyMock.mock.calls)).not.toMatch(/MESSAGE-SENTINELLE|QUESTION-SENTINELLE/);
+  });
+
+  it("avec un compte : sent_by_user_id renseigné en plus de la fiche", async () => {
+    const id = await pollIdOf(await create(COACH15));
+    const res = await call(`/${id}/remind`, { tokens: [`as:${COACH15}`] }, asUser("coachacct"));
+    expect(res.status).toBe(200);
+    expect(state.responseReminders[0]).toMatchObject({ sent_by_user_id: "coachacct", sent_by_licencie_id: COACH15 });
+  });
+
+  it("12 h et 3 au plus, partagés avec l'admin du web sur le même sondage", async () => {
+    const id = await pollIdOf(await create(COACH15));
+    expect((await call(`/${id}/remind`, { tokens: [tokenOf(COACH15)] })).status).toBe(200);
+
+    hours(1);
+    const soon = await adminRemind(id);
+    expect([soon.status, await errorOf(soon)]).toEqual([409, "REMIND_TOO_SOON"]);
+    const soonCoach = await call(`/${id}/remind`, { tokens: [tokenOf(COACH15)] });
+    expect([soonCoach.status, await errorOf(soonCoach)]).toEqual([409, "REMIND_TOO_SOON"]);
+
+    hours(13);
+    expect((await adminRemind(id)).status).toBe(200);
+    hours(26);
+    const third = await call(`/${id}/remind`, { tokens: [tokenOf(ADMIN)] });
+    expect(third.status).toBe(200);
+    const status = (await json<RemindBody>(third)).reminders;
+    expect(status).toMatchObject({ used: 3, max: 3 });
+    // L'admin web n'a pas de fiche : son prénom vient de son nom d'affichage (premier mot).
+    expect(status.history.map((h) => h.by?.firstName)).toEqual(["Admin", "Wanda", "Coach-c5"]);
+
+    hours(40);
+    const fourth = await call(`/${id}/remind`, { tokens: [tokenOf(COACH15)] });
+    expect([fourth.status, await errorOf(fourth)]).toEqual([409, "REMIND_LIMIT_REACHED"]);
+    expect((await adminRemind(id)).status).toBe(409);
+  });
+
+  it("tous ont répondu : 409 NOTHING_TO_REMIND ; sondage clos : 409 POLL_CLOSED", async () => {
+    const id = await pollIdOf(await create(COACH15));
+    const option = state.clubPollOptions.find((o) => o.poll_id === id)!.id as string;
+    respond(id, P1, [option]);
+    respond(id, P2, [option]);
+    const none = await call(`/${id}/remind`, { tokens: [tokenOf(COACH15)] });
+    expect([none.status, await errorOf(none)]).toEqual([409, "NOTHING_TO_REMIND"]);
+    await call(`/${id}/close`, { tokens: [tokenOf(COACH15)] });
+    const closed = await call(`/${id}/remind`, { tokens: [tokenOf(COACH15)] });
+    expect([closed.status, await errorOf(closed)]).toEqual([409, "POLL_CLOSED"]);
+  });
+
+  it("filtre : licencieIds restreint la relance ; message trop long refusé", async () => {
+    const id = await pollIdOf(await create(COACH15));
+    expect((await call(`/${id}/remind`, { tokens: [tokenOf(COACH15)], message: "x".repeat(301) })).status).toBe(400);
+    const res = await call(`/${id}/remind`, { tokens: [tokenOf(COACH15)], licencieIds: [P1] });
+    expect((await json<RemindBody>(res)).reminded).toBe(1);
+    expect(reminders()[0]!.licencieIds).toEqual([P1]);
   });
 });

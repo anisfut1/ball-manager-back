@@ -286,3 +286,6 @@ export const TeamPollSummaryDtoSchema = z
   .openapi("TeamPollSummaryDto");
 export const TeamPollListDtoSchema = z.object({ polls: z.array(TeamPollSummaryDtoSchema) }).openapi("TeamPollListDto");
 export type TeamPollListDto = z.infer<typeof TeamPollListDtoSchema>;
+
+/** Corps de `POST …/team-polls/:pollId/remind` : mêmes champs que l'admin (`PollRemindDto`) plus les liens. */
+export const TeamPollRemindDtoSchema = PollRemindDtoSchema.extend({ tokens: TeamPollTokensSchema }).strict().openapi("TeamPollRemindDto");

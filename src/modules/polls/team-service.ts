@@ -1,9 +1,9 @@
 import { badRequest, conflict, forbidden } from "../../api-error.js";
-import type { CreateTeamPollDto, PollDto, PollRecipientListDto, PollResultsDto, TeamPollListDto } from "../../contracts/polls.js";
+import type { CreateTeamPollDto, PollDto, PollRecipientListDto, PollRemindDto, PollRemindResultDto, PollResultsDto, TeamPollListDto } from "../../contracts/polls.js";
 import { canManageTeam, type TrainingActor } from "../trainings/service.js";
 import { trainingRosters } from "../reminders/training.js";
 import { pollNotFound } from "./public-service.js";
-import { UUID_PATTERN, checkedClosesAt, checkedOptions, closePoll, fetchAll, freezeAndNotify, getPoll, insertOptions, isOpen, loadPeople, loadTeams, pollRecipients, pollResults, reachableSet, type PollCore, type PollRow, type RecipientFilter } from "./service.js";
+import { UUID_PATTERN, checkedClosesAt, checkedOptions, closePoll, fetchAll, freezeAndNotify, getPoll, insertOptions, isOpen, loadPeople, loadTeams, pollRecipients, pollResults, reachableSet, remindPollAs, type PollCore, type PollRow, type RecipientFilter } from "./service.js";
 
 /**
  * Sondages d'équipe, côté coach (espace public, sans compte obligatoire).
@@ -178,6 +178,16 @@ export async function teamPollResults(ctx: PollCore, caller: TeamPollCaller, pol
 export async function teamPollRecipients(ctx: PollCore, caller: TeamPollCaller, pollId: string, filter: RecipientFilter & { cursor?: string }): Promise<PollRecipientListDto> {
   const row = await managedTeamPoll(ctx, caller, pollId);
   return pollRecipients(ctx, row.id, filter);
+}
+
+/** Texte de la relance : jamais la question ni le message du coach (écran verrouillé). */
+export const TEAM_POLL_REMINDER_TITLE = "Réponse attendue";
+export const TEAM_POLL_REMINDER_BODY = "Ton coach attend ta réponse à un sondage.";
+
+/** Relance les joignables sans réponse : mêmes règles (12 h, 3 au plus) que l'admin, historique partagé. */
+export async function remindTeamPoll(ctx: PollCore, caller: TeamPollCaller, pollId: string, dto: PollRemindDto, now: Date = new Date()): Promise<PollRemindResultDto> {
+  const row = await managedTeamPoll(ctx, caller, pollId);
+  return remindPollAs(ctx, row.id, dto, { userId: caller.accountUserId, licencieId: signingLicencieId(caller, row.audience_team_ids) }, { title: TEAM_POLL_REMINDER_TITLE, body: TEAM_POLL_REMINDER_BODY }, now);
 }
 
 export async function closeTeamPoll(ctx: PollCore, caller: TeamPollCaller, pollId: string, now: Date = new Date()): Promise<PollDto> {
