@@ -62,11 +62,53 @@ async function loadRows(db: DbClient, subject: ReminderSubject): Promise<Reminde
   return (data ?? []) as ReminderRow[];
 }
 
-/** Prénoms des personnes qui ont relancé (colonne `first_name` seule : jamais de coordonnées). */
-async function firstNames(db: DbClient, clubId: string, ids: string[]): Promise<Map<string, string>> {
-  if (ids.length === 0) return new Map();
-  const { data } = await db.from("licencies").select("id, first_name").eq("club_id", clubId).in("id", ids);
-  return new Map(((data ?? []) as { id: string; first_name: string }[]).map((l) => [l.id, l.first_name]));
+/** Premier mot d'un nom d'affichage de compte ; une adresse e-mail n'est jamais un prénom. */
+function firstWordOf(displayName: string | null | undefined): string | null {
+  const name = displayName?.trim();
+  if (!name || name.includes("@")) return null;
+  return name.split(/\s+/)[0] ?? null;
+}
+
+/**
+ * Prénoms des personnes qui ont relancé (colonne `first_name` seule : jamais de coordonnées).
+ *
+ * - fiche qui a relancé (`sent_by_licencie_id`) : son prénom ;
+ * - sinon le compte (`sent_by_user_id`) : la fiche de son TITULAIRE (`club_memberships.licencie_id`
+ *   du même club), sinon le premier mot de son nom d'affichage ;
+ * - jamais une fiche liée par `account_licencie_links` : un parent a ses enfants liés.
+ * Requêtes en nombre fixe, jamais une par relance.
+ */
+async function authorNames(db: DbClient, clubId: string, rows: readonly ReminderRow[]): Promise<{ byLicencie: Map<string, string>; byUser: Map<string, string> }> {
+  const byLicencie = new Map<string, string>();
+  const byUser = new Map<string, string>();
+  const direct = new Set(rows.map((r) => r.sent_by_licencie_id).filter((id): id is string => Boolean(id)));
+  const userIds = [...new Set(rows.filter((r) => !r.automatic && !r.sent_by_licencie_id).map((r) => r.sent_by_user_id).filter((id): id is string => Boolean(id)))];
+
+  const holderOf = new Map<string, string>();
+  if (userIds.length > 0) {
+    const { data } = await db.from("club_memberships").select("user_id, licencie_id").eq("club_id", clubId).in("user_id", userIds);
+    for (const m of (data ?? []) as { user_id: string; licencie_id: string | null }[]) if (m.licencie_id && !holderOf.has(m.user_id)) holderOf.set(m.user_id, m.licencie_id);
+  }
+
+  const ids = [...new Set([...direct, ...holderOf.values()])];
+  if (ids.length > 0) {
+    const { data } = await db.from("licencies").select("id, first_name").eq("club_id", clubId).in("id", ids);
+    for (const l of (data ?? []) as { id: string; first_name: string }[]) byLicencie.set(l.id, l.first_name);
+  }
+  for (const [userId, licencieId] of holderOf) {
+    const name = byLicencie.get(licencieId);
+    if (name) byUser.set(userId, name);
+  }
+
+  const withoutHolder = userIds.filter((id) => !byUser.has(id));
+  if (withoutHolder.length > 0) {
+    const { data } = await db.from("profiles").select("user_id, display_name").in("user_id", withoutHolder);
+    for (const p of (data ?? []) as { user_id: string; display_name: string | null }[]) {
+      const word = firstWordOf(p.display_name);
+      if (word) byUser.set(p.user_id, word);
+    }
+  }
+  return { byLicencie, byUser };
 }
 
 function nextAllowed(rows: readonly ReminderRow[], now: Date): string | null {
@@ -77,12 +119,12 @@ function nextAllowed(rows: readonly ReminderRow[], now: Date): string | null {
 
 export async function reminderStatus(db: DbClient, subject: ReminderSubject, now: Date = new Date()): Promise<ReminderStatusDto> {
   const rows = await loadRows(db, subject);
-  const names = await firstNames(db, subject.clubId, [...new Set(rows.map((r) => r.sent_by_licencie_id).filter((id): id is string => Boolean(id)))]);
+  const names = await authorNames(db, subject.clubId, rows);
   const history: ReminderHistoryEntryDto[] = rows.map((r) => ({
     id: r.id,
     at: r.created_at,
     automatic: r.automatic,
-    by: r.automatic ? null : r.sent_by_user_id || r.sent_by_licencie_id ? { kind: r.sent_by_user_id ? "user" : "licencie", firstName: (r.sent_by_licencie_id && names.get(r.sent_by_licencie_id)) || null } : null,
+    by: r.automatic ? null : r.sent_by_user_id || r.sent_by_licencie_id ? { kind: r.sent_by_user_id ? "user" : "licencie", firstName: (r.sent_by_licencie_id ? names.byLicencie.get(r.sent_by_licencie_id) : r.sent_by_user_id ? names.byUser.get(r.sent_by_user_id) : null) || null } : null,
     count: (r.licencie_ids ?? []).length,
     message: r.message,
   }));
