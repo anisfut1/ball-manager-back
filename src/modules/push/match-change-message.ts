@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { formatTeamNameWithGender } from "../../util/team-name.js";
 
 /**
@@ -34,4 +35,20 @@ export function movedBody(headline: string, when: string | null, venue: string |
 /** Match annulé, reporté ou forfait : « {équipe} vs {adversaire} du {date initiale} ». */
 export function cancelledBody(headline: string, initialWhen: string | null): string {
   return initialWhen ? `${headline} du ${initialWhen}` : headline;
+}
+
+/**
+ * Clé d'idempotence d'un changement de match, tirée de son CONTENU (même match,
+ * mêmes champs, mêmes anciennes et nouvelles valeurs, même statut final) et non
+ * de la synchro qui l'a vu : deux passages qui voient le même changement ne
+ * notifient qu'une fois, A→B puis B→C notifie deux fois. 12 caractères
+ * hexadécimaux : la clé reste sous les 64 octets de `apns-collapse-id`.
+ */
+export function matchChangeDedupeKey(matchId: string, status: string, diffs: readonly { field: string; oldValue?: string | null; newValue: string | null }[]): string {
+  const changes = diffs
+    .map((d) => `${d.field}:${d.oldValue ?? ""}→${d.newValue ?? ""}`)
+    .sort()
+    .join("|");
+  const hash = createHash("sha256").update(`${changes}|status=${status}`).digest("hex").slice(0, 12);
+  return `match-change:${matchId}:${hash}`;
 }

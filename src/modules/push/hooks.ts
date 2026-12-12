@@ -1,6 +1,6 @@
 import type { DbClient } from "../../db/client.js";
 import { paths } from "../../links/links.js";
-import { cancelledBody, formatMatchWhen, matchHeadline, movedBody } from "./match-change-message.js";
+import { cancelledBody, formatMatchWhen, matchChangeDedupeKey, matchHeadline, movedBody } from "./match-change-message.js";
 import { notify } from "./service.js";
 
 /**
@@ -51,7 +51,8 @@ export async function notifyMatchChange(
     matchDatetime: string | null;
     status: string;
     diffs: readonly { field: string; oldValue?: string | null; newValue: string | null }[];
-    syncRunId: string;
+    /** Plus utilisé pour dédoublonner (la clé vient du contenu du changement) ; gardé pour les appelants existants. */
+    syncRunId?: string;
     opponentName?: string | null;
     venueLabel?: string | null;
   },
@@ -94,7 +95,7 @@ export async function notifyMatchChange(
   await notify(db, {
     clubId: input.clubId,
     kind: calledOff ? "MATCH_CANCELLED" : "MATCH_CHANGED",
-    dedupeKey: `match:${input.matchId}:${input.syncRunId}`,
+    dedupeKey: matchChangeDedupeKey(input.matchId, input.status, input.diffs),
     licencieIds,
     title,
     body,

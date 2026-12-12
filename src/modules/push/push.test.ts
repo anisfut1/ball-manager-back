@@ -325,6 +325,58 @@ describe("déclencheurs", () => {
       for (const forbidden of ["Lina", "Hugo", "Emma", "MARTIN", "example.test", "0612345678"]) expect(text).not.toContain(forbidden);
     });
 
+    describe("dédoublonnage par contenu du changement", () => {
+      const move = (syncRunId: string, from: string | null, to: string) =>
+        notifyMatchChange(db(), { ...base, syncRunId, matchDatetime: to, diffs: [{ field: "match_datetime", oldValue: from, newValue: to }] });
+      const changes = () => state.notificationOutbox.filter((r) => r.kind === "MATCH_CHANGED");
+
+      it("clé = match-change:{match}:{empreinte courte}, sans l'identifiant de synchro", async () => {
+        await device(["token-lina-0000"], DEVICE_1);
+        await move("run-1", "2027-03-28T09:00:00Z", SUNDAY);
+        expect(changes()[0]!.dedupe_key).toMatch(/^match-change:m1:[0-9a-f]{12}$/);
+        expect(String(changes()[0]!.dedupe_key)).not.toContain("run-1");
+      });
+
+      it("même changement vu par deux synchros → une seule entrée, un seul envoi", async () => {
+        await device(["token-lina-0000"], DEVICE_1);
+        await move("run-1", "2027-03-28T09:00:00Z", SUNDAY);
+        await move("run-2", "2027-03-28T09:00:00Z", SUNDAY);
+        expect(changes()).toHaveLength(1);
+        expect(apns.sent).toHaveLength(1);
+      });
+
+      it("A→B puis B→C → deux entrées", async () => {
+        await device(["token-lina-0000"], DEVICE_1);
+        await move("run-1", "2027-03-28T09:00:00Z", SUNDAY);
+        await move("run-2", SUNDAY, "2027-03-28T12:00:00Z");
+        expect(changes()).toHaveLength(2);
+        expect(apns.sent).toHaveLength(2);
+      });
+
+      it("FFBB A→B puis FBI B→C sur le même match → deux entrées", async () => {
+        await device(["token-lina-0000"], DEVICE_1);
+        await move("run-1", "2027-03-28T09:00:00Z", SUNDAY);
+        await notifyMatchChange(db(), { ...base, syncRunId: "fbi", matchDatetime: "2027-03-28T12:00:00Z", diffs: [{ field: "match_datetime", oldValue: "28/03/2027 13:00", newValue: "28/03/2027 14:00" }] });
+        expect(changes()).toHaveLength(2);
+      });
+
+      it("l'ordre des diffs ne change pas l'empreinte", async () => {
+        await device(["token-lina-0000"], DEVICE_1);
+        const diffs = [{ field: "match_datetime", oldValue: "a", newValue: SUNDAY }, { field: "venue_raw_label", oldValue: "X", newValue: "Y" }];
+        await notifyMatchChange(db(), { ...base, syncRunId: "run-1", diffs });
+        await notifyMatchChange(db(), { ...base, syncRunId: "run-2", diffs: [...diffs].reverse() });
+        expect(changes()).toHaveLength(1);
+      });
+
+      it("une entrée à l'ancien format (match:{id}:{synchro}) ne gêne pas", async () => {
+        await device(["token-lina-0000"], DEVICE_1);
+        state.notificationOutbox.push({ id: "old", club_id: CLUB_A.id, kind: "MATCH_CHANGED", dedupe_key: "match:m1:run-1", licencie_ids: [LINA], title: "Match modifié", body: "ancien", path: "/x", status: "sent", attempts: 1 });
+        await move("run-1", "2027-03-28T09:00:00Z", SUNDAY);
+        expect(changes()).toHaveLength(2);
+        expect(apns.sent).toHaveLength(1);
+      });
+    });
+
     describe("destinataires", () => {
       const COACH = "44444444-4444-4444-8444-0000000000c1";
       const COACH_OTHER = "44444444-4444-4444-8444-0000000000c2";
