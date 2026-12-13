@@ -47,6 +47,20 @@ export type UpdatePollDto = z.infer<typeof UpdatePollDtoSchema>;
 export const PollAudiencePreviewRequestDtoSchema = z.object({ audience: PollAudienceDtoSchema }).strict().openapi("PollAudiencePreviewRequestDto");
 
 export const PollCategoryDtoSchema = z.object({ category: z.string().nullable().openapi({ description: "`null` : Sans catégorie" }), label: z.string(), count: z.number().int() }).openapi("PollCategoryDto");
+export const PollTeamOptionDtoSchema = z
+  .object({
+    id: z.string().uuid(),
+    name: z.string(),
+    category: z.string().nullable(),
+    sexe: z.enum(["M", "F"]).nullable(),
+    /** Licenciés actifs de l'équipe. */
+    targeted: z.number().int(),
+    /** Parmi eux, ceux qui peuvent voir le sondage dans l'app. */
+    reachable: z.number().int(),
+  })
+  .openapi("PollTeamOptionDto");
+export const PollTeamOptionListDtoSchema = z.object({ teams: z.array(PollTeamOptionDtoSchema) }).openapi("PollTeamOptionListDto");
+export type PollTeamOptionListDto = z.infer<typeof PollTeamOptionListDtoSchema>;
 export const PollCategoryListDtoSchema = z.object({ categories: z.array(PollCategoryDtoSchema) }).openapi("PollCategoryListDto");
 
 export const PollOptionDtoSchema = z.object({ id: z.string().uuid(), position: z.number().int(), label: z.string() }).openapi("PollOptionDto");

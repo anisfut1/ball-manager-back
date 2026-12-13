@@ -1,7 +1,7 @@
 # Inventaire des routes de l'API
 
 > Fichier **généré** par `npm run docs:routes` (ops/docs/generate-routes-doc.ts) — ne pas modifier à la main.
-> 251 routes montées dans le code, 243 décrites dans le contrat OpenAPI (`/openapi.json`, `/docs`).
+> 252 routes montées dans le code, 244 décrites dans le contrat OpenAPI (`/openapi.json`, `/docs`).
 
 Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits vérifiés par club ; **Public** = sans compte ; **Public (lien perso si action)** = lecture libre, écriture avec le jeton du lien personnel ; **Secret cron** = `CRON_SECRET`.
 
@@ -157,6 +157,7 @@ Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits v
 | POST | `/v1/clubs/:clubId/polls/:pollId/send` | Compte connecté | Sondage envoyé, destinataires figés |
 | POST | `/v1/clubs/:clubId/polls/audience-preview` | Compte connecté | Effectifs de l'audience |
 | GET | `/v1/clubs/:clubId/polls/categories` | Compte connecté | Catégories ayant au moins un licencié actif |
+| GET | `/v1/clubs/:clubId/polls/teams` | Compte connecté | Équipes actives ayant au moins un licencié actif, avec leurs effectifs |
 
 ## Club — standings
 

@@ -151,6 +151,7 @@ import {
   PollAudiencePreviewDtoSchema,
   PollAudiencePreviewRequestDtoSchema,
   PollCategoryListDtoSchema,
+  PollTeamOptionListDtoSchema,
   PollDtoSchema,
   PollListDtoSchema,
   PollPublicDetailDtoSchema,
@@ -1528,6 +1529,7 @@ registry.registerPath({ method: "post", path: "/v1/public/clubs/{clubSlug}/team-
     categories: categoriesParam,
     q: z.string().optional(),
   });
+  registry.registerPath({ method: "get", path: `${base}/teams`, security: bearerAuth, request: { params: clubIdParam }, responses: { 200: jsonResponse("Équipes actives ayant au moins un licencié actif, avec leurs effectifs", PollTeamOptionListDtoSchema), ...errorResponses, ...manager } });
   registry.registerPath({ method: "get", path: `${base}/categories`, security: bearerAuth, request: { params: clubIdParam }, responses: { 200: jsonResponse("Catégories ayant au moins un licencié actif", PollCategoryListDtoSchema), ...errorResponses, ...manager } });
   registry.registerPath({ method: "get", path: base, security: bearerAuth, request: { params: clubIdParam, query: z.object({ scope: z.enum(["club", "team"]).optional().openapi({ description: "`club` (défaut : comportement historique) ou `team` (sondages d'équipe, avec `teams`). Autre valeur : 400 INVALID_SCOPE." }) }) }, responses: { 200: jsonResponse("Sondages du club (ou d'équipe avec `?scope=team`)", PollListDtoSchema), ...errorResponses, ...manager } });
   registry.registerPath({ method: "post", path: base, security: bearerAuth, request: { params: clubIdParam, ...body(CreatePollDtoSchema) }, responses: { 201: jsonResponse("Brouillon créé", PollDtoSchema), ...errorResponses, ...manager, ...validationResponses } });

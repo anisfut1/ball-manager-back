@@ -15,6 +15,7 @@ import type {
   PollRemindDto,
   PollRemindResultDto,
   PollResultsDto,
+  PollTeamOptionListDto,
   UpdatePollDto,
 } from "../../contracts/polls.js";
 import { NO_CATEGORY_LABEL, compareCategories, pollCategoryOf } from "./category.js";
@@ -149,6 +150,23 @@ export function categoriesOf(people: readonly Person[]): { category: string | nu
 export async function listCategories(ctx: PollCore) {
   const people = await loadPeople(ctx.db, ctx.clubId, await loadTeams(ctx.db, ctx.clubId));
   return { categories: categoriesOf(people) };
+}
+
+/** Équipes proposables dans un sondage : actives, avec au moins un licencié actif (une équipe vide ne touche personne). Requêtes en nombre fixe. */
+export async function listTeamOptions(ctx: PollCore): Promise<PollTeamOptionListDto> {
+  const rows = await fetchAll((from, to) => ctx.db.from("teams").select("id, name, category, sexe, active").eq("club_id", ctx.clubId).order("id").range(from, to), "Équipes");
+  const names = new Map(rows.map((t) => [t.id, { name: formatTeamNameWithGender(t.name, t.sexe), category: t.category }]));
+  const people = await loadPeople(ctx.db, ctx.clubId, names);
+  const reachable = await reachableSet(ctx.db, ctx.clubId);
+  const teams = rows
+    .filter((t) => t.active !== false)
+    .map((t) => {
+      const members = teamMembers(people, [t.id]);
+      return { id: t.id, name: names.get(t.id)!.name, category: t.category ?? null, sexe: t.sexe ?? null, targeted: members.length, reachable: members.filter((p) => reachable.has(p.id)).length };
+    })
+    .filter((t) => t.targeted >= 1)
+    .sort((a, b) => a.name.localeCompare(b.name, "fr"));
+  return { teams };
 }
 
 // ─── Audience ────────────────────────────────────────────────────────────────
