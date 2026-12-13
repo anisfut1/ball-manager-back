@@ -422,10 +422,22 @@ export async function updateDraft(ctx: PollCtx, pollId: string, dto: UpdatePollD
   return getPoll(ctx, row.id, now);
 }
 
-export async function deleteDraft(ctx: PollCtx, pollId: string): Promise<void> {
+/**
+ * Supprime définitivement un sondage, quel que soit son statut. Ordre : notifications en attente
+ * annulées, relances effacées, puis le sondage (cascade : options, destinataires, réponses).
+ * Une notification déjà envoyée (ou en cours d'envoi) n'est pas touchée.
+ */
+export async function deletePoll(ctx: PollCore, pollId: string): Promise<void> {
   const row = await loadPoll(ctx, pollId);
-  if (row.status !== "draft") throw conflict("Ce sondage est déjà envoyé : il ne peut plus être supprimé.", "POLL_ALREADY_SENT");
-  const { error } = await ctx.db.from("club_polls").delete().eq("id", row.id).eq("club_id", ctx.clubId).eq("status", "draft");
+  const { data: reminders, error: reminderError } = await ctx.db.from("response_reminders").select("id").eq("club_id", ctx.clubId).eq("subject_type", "club_poll").eq("subject_id", row.id);
+  if (reminderError) throw new Error(`Relances illisibles : ${reminderError.message}`);
+  const keys = [`poll:${row.id}:new`, `poll-auto:${row.id}`, ...((reminders ?? []) as { id: string }[]).map((r) => reminderDedupeKey(r.id))];
+  // « expired » est un statut déjà prévu par la file : le cron ne reprend que « pending ».
+  const { error: outboxError } = await ctx.db.from("notification_outbox").update({ status: "expired" }).eq("club_id", ctx.clubId).eq("status", "pending").in("dedupe_key", keys);
+  if (outboxError) throw new Error(`Annulation des notifications échouée : ${outboxError.message}`);
+  const { error: remindersDeleteError } = await ctx.db.from("response_reminders").delete().eq("club_id", ctx.clubId).eq("subject_type", "club_poll").eq("subject_id", row.id);
+  if (remindersDeleteError) throw new Error(`Suppression des relances échouée : ${remindersDeleteError.message}`);
+  const { error } = await ctx.db.from("club_polls").delete().eq("id", row.id).eq("club_id", ctx.clubId);
   if (error) throw new Error(`Suppression du sondage échouée : ${error.message}`);
 }
 

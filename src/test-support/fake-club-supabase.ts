@@ -459,7 +459,7 @@ function fakeNow(): string {
  * nouvelles tables — `unique` simule un index unique (ex. index PARTIEL
  * "une demande active par match") en renvoyant l'erreur Postgres 23505.
  */
-function mutableTable(getRows: () => FakeRow[], setRows: (rows: FakeRow[]) => void, options: { defaults?: (row: FakeRow) => FakeRow; unique?: (row: FakeRow, rows: FakeRow[]) => boolean } = {}) {
+function mutableTable(getRows: () => FakeRow[], setRows: (rows: FakeRow[]) => void, options: { defaults?: (row: FakeRow) => FakeRow; unique?: (row: FakeRow, rows: FakeRow[]) => boolean; onDelete?: (removed: FakeRow[]) => void } = {}) {
   const withDefaults = (row: FakeRow): FakeRow => ({ id: randomUUID(), created_at: fakeNow(), ...(options.defaults ? options.defaults(row) : {}), ...row });
   const match = (row: FakeRow, filters: { col: string; value: unknown; op: "eq" | "in" | "lt" }[]) =>
     filters.every((f) => (f.op === "in" ? (f.value as unknown[]).includes(row[f.col]) : f.op === "lt" ? (row[f.col] as string) < (f.value as string) : row[f.col] === f.value));
@@ -534,9 +534,11 @@ function mutableTable(getRows: () => FakeRow[], setRows: (rows: FakeRow[]) => vo
         select: () => {
           const removed = getRows().filter((row) => match(row, filters));
           setRows(getRows().filter((row) => !match(row, filters)));
+          options.onDelete?.(removed);
           return Promise.resolve({ data: removed, error: null });
         },
         then: (onFulfilled: (value: { error: null }) => unknown) => {
+          options.onDelete?.(getRows().filter((row) => match(row, filters)));
           setRows(getRows().filter((row) => !match(row, filters)));
           return Promise.resolve({ error: null }).then(onFulfilled);
         },
@@ -1324,6 +1326,13 @@ export function buildFakeClubSupabase(state: FakeClubSupabaseState): any {
         case "club_polls":
           return mutableTable(() => state.clubPolls, (rows) => (state.clubPolls = rows), {
             defaults: () => ({ scope: "club", details: null, status: "draft", results_visibility: "staff", auto_remind: true, audience_categories: [], audience_no_category: false, audience_team_ids: [], created_by: null, created_by_licencie_id: null, targeted_count: null, reachable_count: null, sent_at: null, closed_at: null, updated_at: fakeNow() }),
+            // ON DELETE CASCADE : options, destinataires et réponses suivent le sondage.
+            onDelete: (removed) => {
+              const ids = new Set(removed.map((r) => r.id));
+              state.clubPollOptions = state.clubPollOptions.filter((r) => !ids.has(r.poll_id as string));
+              state.clubPollRecipients = state.clubPollRecipients.filter((r) => !ids.has(r.poll_id as string));
+              state.clubPollResponses = state.clubPollResponses.filter((r) => !ids.has(r.poll_id as string));
+            },
           });
         case "club_poll_options":
           return mutableTable(() => state.clubPollOptions, (rows) => (state.clubPollOptions = rows), { unique: (row, rows) => rows.some((r) => r.poll_id === row.poll_id && r.position === row.position) });

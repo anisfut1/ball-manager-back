@@ -296,9 +296,9 @@ describe("catégories et brouillons", () => {
     expect(state.clubPolls.find((p) => p.id === poll.id)).toMatchObject({ results_visibility: "respondents", auto_remind: false });
   });
 
-  it("un sondage envoyé ne se modifie ni ne se supprime plus", async () => {
+  it("un sondage envoyé ne se modifie ni ne se renvoie plus (mais se supprime : voir delete.test.ts)", async () => {
     const poll = await sentPoll();
-    for (const res of [await polls(`/${poll.id}`, { method: "PATCH", body: { question: "Autre ?" } }), await polls(`/${poll.id}`, { method: "DELETE" }), await polls(`/${poll.id}/send`, { method: "POST" })]) {
+    for (const res of [await polls(`/${poll.id}`, { method: "PATCH", body: { question: "Autre ?" } }), await polls(`/${poll.id}/send`, { method: "POST" })]) {
       expect(res.status).toBe(409);
       expect(await errorCode(res)).toBe("POLL_ALREADY_SENT");
     }

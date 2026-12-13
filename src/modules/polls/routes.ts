@@ -5,7 +5,7 @@ import { requireAuth, requireClubMembership } from "../../auth/middleware.js";
 import { createServiceSupabaseClient } from "../../db/client.js";
 import { parse } from "../trainings/routes.js";
 import { CreatePollDtoSchema, PollAudiencePreviewRequestDtoSchema, PollRemindDtoSchema, UpdatePollDtoSchema } from "../../contracts/polls.js";
-import { audiencePreview, closePoll, createDraft, deleteDraft, exportCsv, getPoll, listCategories, listPolls, listTeamOptions, pollRecipients, pollResults, remindPoll, sendPoll, updateDraft, type PollCtx } from "./service.js";
+import { audiencePreview, closePoll, createDraft, deletePoll, exportCsv, getPoll, listCategories, listPolls, listTeamOptions, pollRecipients, pollResults, remindPoll, sendPoll, updateDraft, type PollCtx } from "./service.js";
 
 /**
  * `/v1/clubs/{clubId}/polls` — sondages du club (espace admin).
@@ -67,7 +67,7 @@ pollsAdminRouter.patch("/:pollId", async (c) => {
   return c.json(await updateDraft(ctx, c.req.param("pollId"), await parse(UpdatePollDtoSchema, c)), 200, NO_STORE);
 });
 pollsAdminRouter.delete("/:pollId", async (c) => {
-  await deleteDraft(managerCtx(c), c.req.param("pollId"));
+  await deletePoll(managerCtx(c), c.req.param("pollId"));
   return c.body(null, 204);
 });
 pollsAdminRouter.post("/:pollId/send", async (c) => c.json(await sendPoll(managerCtx(c), c.req.param("pollId")), 200, NO_STORE));
