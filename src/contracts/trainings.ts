@@ -109,7 +109,12 @@ export const TrainingRosterEntryDtoSchema = z
   .openapi("TrainingRosterEntryDto");
 
 export const TrainingOccurrenceDetailDtoSchema = z
-  .object({ training: TrainingOccurrenceDtoSchema, roster: z.array(TrainingRosterEntryDtoSchema) })
+  .object({
+    training: TrainingOccurrenceDtoSchema,
+    roster: z.array(TrainingRosterEntryDtoSchema),
+    /** Relances de la séance (même forme que les convocations). Le détail est réservé à qui gère l'équipe : jamais renvoyé aux autres (403). */
+    reminders: ReminderStatusDtoSchema,
+  })
   .openapi("TrainingOccurrenceDetailDto");
 
 /** Modifier UNE séance (la série ne change pas). */
