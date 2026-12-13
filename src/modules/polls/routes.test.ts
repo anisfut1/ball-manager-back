@@ -365,7 +365,7 @@ describe("envoi", () => {
     expect(input.title).toBe("Sondage du club");
     expect(input.body).toBe("Le club te pose une question, réponds dans l'app.");
     expect(`${input.title} ${input.body} ${input.path("club-a")}`).not.toContain("confidentielle");
-    expect(input.path("club-a")).toBe(`/c/club-a/sondages/${sent.id}`);
+    expect(input.path("club-a")).toBe(`/public/club-a/sondages/${sent.id}`);
 
     await polls(`/${sent.id}/send`, { method: "POST" });
     expect(notifyMock).toHaveBeenCalledTimes(1);
@@ -613,7 +613,7 @@ describe("relance des joignables sans réponse", () => {
     expect(sent()).toHaveLength(1);
     expect(notification).toMatchObject({ dedupeKey: `reminder:${row.id}`, title: "Réponse attendue", body: "Le club attend ta réponse à un sondage." });
     expect([...notification!.licencieIds].sort()).toEqual([BEN, EVA].sort());
-    expect(notification!.path("club-a")).toBe(`/c/club-a/sondages/${poll.id}`);
+    expect(notification!.path("club-a")).toBe(`/public/club-a/sondages/${poll.id}`);
     expect(JSON.stringify(notifyMock.mock.calls.map((c) => (c as unknown as [unknown, unknown])[1]))).not.toContain("MESSAGE-SENTINELLE");
     expect(body.reminders.history[0]).toMatchObject({ automatic: false, count: 2, message: "MESSAGE-SENTINELLE" });
   });
@@ -724,5 +724,62 @@ describe("relance des joignables sans réponse", () => {
     expect(text).toContain("MESSAGE-SENTINELLE");
     for (const sentinel of SENTINELS) expect(text).not.toContain(sentinel);
     expect(JSON.stringify(notifyMock.mock.calls.map((c) => (c as unknown as [unknown, unknown])[1]))).not.toContain("MESSAGE-SENTINELLE");
+  });
+});
+
+describe("équipes proposables", () => {
+  const X1 = "77777777-7777-4777-8777-0000000000a1"; // active, 2 licenciés actifs dont 1 joignable, + 1 inactif
+  const X2 = "77777777-7777-4777-8777-0000000000a2"; // active, aucun licencié
+  const X3 = "77777777-7777-4777-8777-0000000000a3"; // inactive, avec licenciés
+  const L1 = "66666666-6666-4666-8666-0000000000a1";
+  const L2 = "66666666-6666-4666-8666-0000000000a2";
+  const L3 = "66666666-6666-4666-8666-0000000000a3";
+  const L4 = "66666666-6666-4666-8666-0000000000a4";
+  type TeamOption = { id: string; name: string; category: string | null; sexe: string | null; targeted: number; reachable: number };
+
+  beforeEach(() => {
+    state.teams.push(
+      { id: X1, club_id: CLUB_A.id, name: "U17 1", category: "U17", sexe: "F", numero_equipe: "1", active: true },
+      { id: X2, club_id: CLUB_A.id, name: "3x3 1", category: "U15", sexe: null, numero_equipe: "1", active: true },
+      { id: X3, club_id: CLUB_A.id, name: "Ancienne 1", category: "U17", sexe: null, numero_equipe: "1", active: false },
+    );
+    state.licencies.push(
+      lic(L1, "Lou", "Un", { team_id: X1 }),
+      lic(L2, "Léa", "Deux", { team_id: X1 }),
+      lic(L3, "Max", "Inactif", { team_id: X1, active: false }),
+      lic(L4, "Noa", "Ancienne", { team_id: X3 }),
+    );
+    state.accountLinks.push({ id: `u-l1-${L1}`, club_id: CLUB_A.id, user_id: "u-l1", licencie_id: L1, status: "active", source: "personal_link", created_at: "2026-01-01T00:00:00Z" } as (typeof state.accountLinks)[number]);
+  });
+
+  const teamsOf = async (as = "admin") => json<{ teams: TeamOption[] }>(await polls("/teams", { as }));
+
+  it("équipe active : targeted 2 (l'inactif ne compte pas), reachable 1 ; vide et inactive : absentes ; triées par nom", async () => {
+    const { teams } = await teamsOf();
+    expect(teams.find((t) => t.id === X1)).toEqual({ id: X1, name: "U17 1 (F)", category: "U17", sexe: "F", targeted: 2, reachable: 1 });
+    expect(teams.map((t) => t.id)).not.toContain(X2);
+    expect(teams.map((t) => t.id)).not.toContain(X3);
+    expect(teams.map((t) => t.id)).not.toContain(TB); // autre club
+    expect(teams.map((t) => t.name)).toEqual([...teams.map((t) => t.name)].sort((a, b) => a.localeCompare(b, "fr")));
+    expect(teams.find((t) => t.id === T15)).toMatchObject({ targeted: 1, reachable: 1 });
+  });
+
+  it("le même calcul que l'audience « équipes » de l'envoi", async () => {
+    const preview = await json<{ targeted: number; reachable: number }>(await polls("/audience-preview", { method: "POST", body: { audience: { type: "teams", teamIds: [X1] } } }));
+    expect(preview).toMatchObject({ targeted: 2, reachable: 1 });
+  });
+
+  it("rôles : correspondant_club 200 ; coach, joueur et parent 403 POLL_MANAGER_REQUIRED ; autre club 404", async () => {
+    expect((await polls("/teams", { as: "corr" })).status).toBe(200);
+    for (const who of ["coach", "joueur", "parent"]) {
+      const res = await polls("/teams", { as: who });
+      expect([who, res.status, await errorCode(res)]).toEqual([who, 403, "POLL_MANAGER_REQUIRED"]);
+    }
+    expect((await polls("/teams", { as: "adminb" })).status).toBe(404);
+  });
+
+  it("sentinelles : ni e-mail, ni téléphone, ni numéro de licence, ni date de naissance", async () => {
+    const text = await (await polls("/teams")).text();
+    for (const sentinel of SENTINELS) expect(text).not.toContain(sentinel);
   });
 });

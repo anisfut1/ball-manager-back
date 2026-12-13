@@ -485,3 +485,18 @@ describe("GET /v1/clubs/:clubId/polls?scope=", () => {
     expect([res.status, await errorOf(res)]).toEqual([400, "INVALID_SCOPE"]);
   });
 });
+
+// ─── Lien des notifications ──────────────────────────────────────────────────
+
+describe("lien des notifications : espace licencié", () => {
+  const pathsOf = () => notifyMock.mock.calls.map((c) => (c[1] as { kind: string; path: (slug: string) => string }));
+
+  it("envoi et relance d'un sondage d'équipe : /public/<slug>/sondages/<id>", async () => {
+    const id = await pollIdOf(await create(COACH15));
+    hours(1);
+    expect((await call(`/${id}/remind`, { tokens: [tokenOf(COACH15)] })).status).toBe(200);
+    const links = pathsOf().filter((n) => n.kind === "POLL_NEW" || n.kind === "POLL_REMINDER");
+    expect(links.map((n) => n.kind)).toEqual(["POLL_NEW", "POLL_REMINDER"]);
+    for (const n of links) expect(n.path("club-a")).toBe(`/public/club-a/sondages/${id}`);
+  });
+});

@@ -5,7 +5,7 @@ import { requireAuth, requireClubMembership } from "../../auth/middleware.js";
 import { createServiceSupabaseClient } from "../../db/client.js";
 import { parse } from "../trainings/routes.js";
 import { CreatePollDtoSchema, PollAudiencePreviewRequestDtoSchema, PollRemindDtoSchema, UpdatePollDtoSchema } from "../../contracts/polls.js";
-import { audiencePreview, closePoll, createDraft, deleteDraft, exportCsv, getPoll, listCategories, listPolls, pollRecipients, pollResults, remindPoll, sendPoll, updateDraft, type PollCtx } from "./service.js";
+import { audiencePreview, closePoll, createDraft, deleteDraft, exportCsv, getPoll, listCategories, listPolls, listTeamOptions, pollRecipients, pollResults, remindPoll, sendPoll, updateDraft, type PollCtx } from "./service.js";
 
 /**
  * `/v1/clubs/{clubId}/polls` — sondages du club (espace admin).
@@ -45,6 +45,7 @@ function recipientFilter(c: Context<AppEnv>) {
   return { status: c.req.query("status") || undefined, categories: categoriesQuery(c), q: c.req.query("q") || undefined };
 }
 
+pollsAdminRouter.get("/teams", async (c) => c.json(await listTeamOptions(managerCtx(c)), 200, NO_STORE));
 pollsAdminRouter.get("/categories", async (c) => c.json(await listCategories(managerCtx(c)), 200, NO_STORE));
 pollsAdminRouter.get("/", async (c) => {
   const ctx = managerCtx(c);
