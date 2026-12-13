@@ -1,7 +1,7 @@
 # Inventaire des routes de l'API
 
 > Fichier **généré** par `npm run docs:routes` (ops/docs/generate-routes-doc.ts) — ne pas modifier à la main.
-> 252 routes montées dans le code, 244 décrites dans le contrat OpenAPI (`/openapi.json`, `/docs`).
+> 253 routes montées dans le code, 245 décrites dans le contrat OpenAPI (`/openapi.json`, `/docs`).
 
 Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits vérifiés par club ; **Public** = sans compte ; **Public (lien perso si action)** = lecture libre, écriture avec le jeton du lien personnel ; **Secret cron** = `CRON_SECRET`.
 
@@ -146,7 +146,7 @@ Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits v
 |---|---|---|---|
 | GET | `/v1/clubs/:clubId/polls` | Compte connecté | Sondages du club (ou d'équipe avec `?scope=team`) |
 | POST | `/v1/clubs/:clubId/polls` | Compte connecté | Brouillon créé |
-| DELETE | `/v1/clubs/:clubId/polls/:pollId` | Compte connecté | Brouillon supprimé |
+| DELETE | `/v1/clubs/:clubId/polls/:pollId` | Compte connecté | Sondage supprimé définitivement (brouillon, envoyé ou clos) |
 | GET | `/v1/clubs/:clubId/polls/:pollId` | Compte connecté | Sondage |
 | PATCH | `/v1/clubs/:clubId/polls/:pollId` | Compte connecté | Brouillon modifié |
 | POST | `/v1/clubs/:clubId/polls/:pollId/close` | Compte connecté | Sondage clos |
@@ -467,6 +467,7 @@ Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits v
 |---|---|---|---|
 | POST | `/v1/public/clubs/:clubSlug/team-polls` | Public (lien perso si action) | Sondage d'équipe créé ET envoyé (destinataires figés : joueurs des équipes, hors coachs de l'équipe) |
 | POST | `/v1/public/clubs/:clubSlug/team-polls/:pollId/close` | Public (lien perso si action) | Sondage clos |
+| POST | `/v1/public/clubs/:clubSlug/team-polls/:pollId/delete` | Public (lien perso si action) | Sondage supprimé définitivement |
 | POST | `/v1/public/clubs/:clubSlug/team-polls/:pollId/recipients` | Public (lien perso si action) | Destinataires, paginés (même contrat que l'admin ; ni e-mail, ni téléphone, ni licence) |
 | POST | `/v1/public/clubs/:clubSlug/team-polls/:pollId/remind` | Public (lien perso si action) | Joignables sans réponse relancés ; historique à jour (même contrat que l'admin) |
 | POST | `/v1/public/clubs/:clubSlug/team-polls/:pollId/results` | Public (lien perso si action) | Résultats (même contrat que l'admin) |

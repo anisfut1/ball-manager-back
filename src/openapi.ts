@@ -1536,7 +1536,7 @@ registry.registerPath({ method: "post", path: "/v1/public/clubs/{clubSlug}/team-
   registry.registerPath({ method: "post", path: `${base}/audience-preview`, security: bearerAuth, request: { params: clubIdParam, ...body(PollAudiencePreviewRequestDtoSchema) }, responses: { 200: jsonResponse("Effectifs de l'audience", PollAudiencePreviewDtoSchema), ...errorResponses, ...manager, ...validationResponses } });
   registry.registerPath({ method: "get", path: `${base}/{pollId}`, security: bearerAuth, request: { params: pollParams }, responses: { 200: jsonResponse("Sondage", PollDtoSchema), ...errorResponses, ...manager } });
   registry.registerPath({ method: "patch", path: `${base}/{pollId}`, security: bearerAuth, request: { params: pollParams, ...body(UpdatePollDtoSchema) }, responses: { 200: jsonResponse("Brouillon modifié", PollDtoSchema), ...errorResponses, ...manager, ...validationResponses } });
-  registry.registerPath({ method: "delete", path: `${base}/{pollId}`, security: bearerAuth, request: { params: pollParams }, responses: { 204: { description: "Brouillon supprimé" }, ...errorResponses, ...manager, ...validationResponses } });
+  registry.registerPath({ method: "delete", path: `${base}/{pollId}`, security: bearerAuth, request: { params: pollParams }, responses: { 204: { description: "Sondage supprimé définitivement (brouillon, envoyé ou clos)" }, ...errorResponses, ...manager, ...validationResponses } });
   registry.registerPath({ method: "post", path: `${base}/{pollId}/send`, security: bearerAuth, request: { params: pollParams }, responses: { 200: jsonResponse("Sondage envoyé, destinataires figés", PollDtoSchema), ...errorResponses, ...manager, ...validationResponses } });
   registry.registerPath({ method: "post", path: `${base}/{pollId}/close`, security: bearerAuth, request: { params: pollParams }, responses: { 200: jsonResponse("Sondage clos", PollDtoSchema), ...errorResponses, ...manager, ...validationResponses } });
   registry.registerPath({
@@ -1629,6 +1629,7 @@ registry.registerPath({ method: "post", path: "/v1/public/clubs/{clubSlug}/team-
     },
   });
   registry.registerPath({ method: "post", path: `${base}/{pollId}/close`, request: { params: pollParams, ...body(TeamPollRequestDtoSchema) }, responses: { 200: jsonResponse("Sondage clos", PollDtoSchema), ...errorResponses, ...validationResponses, ...notFoundPoll, 409: jsonResponse("Déjà clos (POLL_ALREADY_CLOSED)", ErrorEnvelopeSchema) } });
+  registry.registerPath({ method: "post", path: `${base}/{pollId}/delete`, request: { params: pollParams, ...body(TeamPollRequestDtoSchema) }, responses: { 204: { description: "Sondage supprimé définitivement" }, ...errorResponses, ...validationResponses, ...notFoundPoll } });
 }
 
 export function generateOpenApiDocument() {
