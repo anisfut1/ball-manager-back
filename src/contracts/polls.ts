@@ -233,6 +233,8 @@ export const PollPublicDetailDtoSchema = z
     open: z.boolean(),
     /** `null` sauf si les résultats sont visibles des répondants et qu'une personne suivie a répondu. */
     results: PollPublicResultsDtoSchema.nullable(),
+    /** Qui voit les résultats : le staff seul, ou aussi les répondants (voir `results`). */
+    resultsVisibility: z.enum(["staff", "respondents"]),
   })
   .openapi("PollPublicDetailDto");
 export type PollPublicDetailDto = z.infer<typeof PollPublicDetailDtoSchema>;
