@@ -1629,6 +1629,7 @@ registry.registerPath({ method: "post", path: "/v1/public/clubs/{clubSlug}/team-
     },
   });
   registry.registerPath({ method: "post", path: `${base}/{pollId}/close`, request: { params: pollParams, ...body(TeamPollRequestDtoSchema) }, responses: { 200: jsonResponse("Sondage clos", PollDtoSchema), ...errorResponses, ...validationResponses, ...notFoundPoll, 409: jsonResponse("Déjà clos (POLL_ALREADY_CLOSED)", ErrorEnvelopeSchema) } });
+  registry.registerPath({ method: "post", path: `${base}/{pollId}/delete`, request: { params: pollParams, ...body(TeamPollRequestDtoSchema) }, responses: { 204: { description: "Sondage supprimé définitivement" }, ...errorResponses, ...validationResponses, ...notFoundPoll } });
 }
 
 export function generateOpenApiDocument() {

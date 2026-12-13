@@ -60,10 +60,8 @@ function lic(id: string, firstName: string, extra: Record<string, unknown> = {})
 
 const call = (path: string, body: unknown, headers: Record<string, string> = {}, clubSlug = "club-a") =>
   app.request(`/v1/public/clubs/${clubSlug}/team-polls${path}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
-const asUser = (user: string) => ({ authorization: `Bearer jwt-${user}` });
 const input = (who: string, extra: Record<string, unknown> = {}) => ({ tokens: [tokenOf(who)], teamIds: [U15F], question: "Qui vient au tournoi ?", answerType: "single", options: ["Oui", "Non"], closesAt: inDays(5), ...extra });
 const create = (who: string, extra: Record<string, unknown> = {}) => call("", input(who, extra));
-const notifications = () => notifyMock.mock.calls.map((c) => c[1] as { kind: string; title: string; body: string; licencieIds: string[] });
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -201,5 +199,80 @@ describe("DELETE /v1/clubs/:clubId/polls/:pollId", () => {
     outbox(`poll:${P_SENT}:new`, "sending");
     expect((await admin(P_SENT)).status).toBe(204);
     expect(statusOf(`poll:${P_SENT}:new`)).toBe("sending");
+  });
+});
+
+const del = (who: string, pollId: string, clubSlug = "club-a") => call(`/${pollId}/delete`, { tokens: [tokenOf(who)] }, {}, clubSlug);
+
+describe("POST /team-polls/:pollId/delete", () => {
+  it("coach de l'équipe : 204, le sondage et ses données disparaissent", async () => {
+    const poll = await sentTeamPoll();
+    state.responseReminders.push({ id: "rem-1", club_id: CLUB_A.id, subject_type: "club_poll", subject_id: poll.id, automatic: false, sent_by_licencie_id: COACH15 });
+    state.clubPollResponses.push({ poll_id: poll.id, club_id: CLUB_A.id, licencie_id: P1, option_ids: [state.clubPollOptions[0]!.id], text_answer: null, answered_via: "account", answered_at: NOW.toISOString() });
+    const res = await del(COACH15, poll.id);
+    expect(res.status).toBe(204);
+    expect(await res.text()).toBe("");
+    for (const rows of [state.clubPolls, state.clubPollOptions, state.clubPollRecipients, state.clubPollResponses, state.responseReminders]) expect(rows).toEqual([]);
+  });
+
+  it("sondage clos : supprimable aussi", async () => {
+    const poll = await sentTeamPoll();
+    expect((await call(`/${poll.id}/close`, { tokens: [tokenOf(COACH15)] })).status).toBe(200);
+    expect((await del(COACH15, poll.id)).status).toBe(204);
+    expect(state.clubPolls).toEqual([]);
+  });
+
+  it("après suppression : résultats, destinataires, clôture et relance répondent 404 POLL_NOT_FOUND", async () => {
+    const poll = await sentTeamPoll();
+    const detailOf = () => app.request(`/v1/public/clubs/club-a/polls/${poll.id}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ tokens: [tokenOf(P1)] }) });
+    expect((await detailOf()).status).toBe(200);
+    await del(COACH15, poll.id);
+    for (const path of ["results", "recipients", "close", "remind", "delete"]) {
+      const res = await call(`/${poll.id}/${path}`, { tokens: [tokenOf(COACH15)] });
+      expect(res.status).toBe(404);
+      expect(await errorOf(res)).toBe("POLL_NOT_FOUND");
+    }
+    expect((await detailOf()).status).toBe(404);
+  });
+
+  it("coach d'une autre équipe ou joueur : 404 POLL_NOT_FOUND, rien supprimé", async () => {
+    const poll = await sentTeamPoll();
+    for (const who of [COACH13, P1, P3]) {
+      const res = await del(who, poll.id);
+      expect(res.status).toBe(404);
+      expect(await errorOf(res)).toBe("POLL_NOT_FOUND");
+    }
+    expect(state.clubPolls).toHaveLength(1);
+  });
+
+  it("coach d'une seule des équipes d'un sondage multi-équipes : 404 ; coach des deux : 204", async () => {
+    const res = await create(COACH_BOTH, { teamIds: [U15F, U13M] });
+    const poll = await json<PollDto>(res);
+    expect((await del(COACH15, poll.id)).status).toBe(404);
+    expect((await del(COACH_BOTH, poll.id)).status).toBe(204);
+  });
+
+  it("sondage du club, d'un autre club ou inconnu : 404", async () => {
+    insertPoll(P_SENT, "sent");
+    expect((await del(COACH15, P_SENT)).status).toBe(404);
+    expect((await del(COACH15, P_OTHER)).status).toBe(404);
+    expect((await del(COACH15, "pas-un-uuid")).status).toBe(404);
+    const other = await sentTeamPoll();
+    expect((await del(ZOE, other.id, "club-b")).status).toBe(404);
+    expect(state.clubPolls).toHaveLength(2);
+  });
+
+  it("annule les notifications en attente du sondage ; ni celles envoyées ni celles d'un autre sondage", async () => {
+    const poll = await sentTeamPoll();
+    insertPoll(P_OTHER, "sent");
+    outbox(`poll:${poll.id}:new`);
+    outbox(`poll-auto:${poll.id}`);
+    outbox(`poll:${poll.id}:sent`, "sent");
+    outbox(`poll-auto:${P_OTHER}`);
+    expect((await del(COACH15, poll.id)).status).toBe(204);
+    expect(statusOf(`poll:${poll.id}:new`)).toBe("expired");
+    expect(statusOf(`poll-auto:${poll.id}`)).toBe("expired");
+    expect(statusOf(`poll:${poll.id}:sent`)).toBe("sent");
+    expect(statusOf(`poll-auto:${P_OTHER}`)).toBe("pending");
   });
 });

@@ -3,7 +3,7 @@ import type { CreateTeamPollDto, PollDto, PollRecipientListDto, PollRemindDto, P
 import { canManageTeam, type TrainingActor } from "../trainings/service.js";
 import { trainingRosters } from "../reminders/training.js";
 import { pollNotFound } from "./public-service.js";
-import { UUID_PATTERN, checkedClosesAt, checkedOptions, closePoll, fetchAll, freezeAndNotify, getPoll, insertOptions, isOpen, loadPeople, loadTeams, pollRecipients, pollResults, reachableSet, remindPollAs, TEAM_POLL_REMINDER_BODY, type PollCore, type PollRow, type RecipientFilter } from "./service.js";
+import { UUID_PATTERN, checkedClosesAt, checkedOptions, closePoll, deletePoll, fetchAll, freezeAndNotify, getPoll, insertOptions, isOpen, loadPeople, loadTeams, pollRecipients, pollResults, reachableSet, remindPollAs, TEAM_POLL_REMINDER_BODY, type PollCore, type PollRow, type RecipientFilter } from "./service.js";
 
 /**
  * Sondages d'équipe, côté coach (espace public, sans compte obligatoire).
@@ -198,4 +198,10 @@ export async function closeTeamPoll(ctx: PollCore, caller: TeamPollCaller, pollI
   const row = await managedTeamPoll(ctx, caller, pollId);
   const closed = await closePoll(ctx, row.id, now);
   return withTeams(closed, await loadTeams(ctx.db, ctx.clubId));
+}
+
+/** Supprime définitivement un sondage d'équipe géré (mêmes effets que côté admin) ; 404 sinon. */
+export async function deleteTeamPoll(ctx: PollCore, caller: TeamPollCaller, pollId: string): Promise<void> {
+  const row = await managedTeamPoll(ctx, caller, pollId);
+  await deletePoll(ctx, row.id);
 }
