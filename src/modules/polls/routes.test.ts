@@ -365,7 +365,7 @@ describe("envoi", () => {
     expect(input.title).toBe("Sondage du club");
     expect(input.body).toBe("Le club te pose une question, réponds dans l'app.");
     expect(`${input.title} ${input.body} ${input.path("club-a")}`).not.toContain("confidentielle");
-    expect(input.path("club-a")).toBe(`/c/club-a/sondages/${sent.id}`);
+    expect(input.path("club-a")).toBe(`/public/club-a/sondages/${sent.id}`);
 
     await polls(`/${sent.id}/send`, { method: "POST" });
     expect(notifyMock).toHaveBeenCalledTimes(1);
@@ -613,7 +613,7 @@ describe("relance des joignables sans réponse", () => {
     expect(sent()).toHaveLength(1);
     expect(notification).toMatchObject({ dedupeKey: `reminder:${row.id}`, title: "Réponse attendue", body: "Le club attend ta réponse à un sondage." });
     expect([...notification!.licencieIds].sort()).toEqual([BEN, EVA].sort());
-    expect(notification!.path("club-a")).toBe(`/c/club-a/sondages/${poll.id}`);
+    expect(notification!.path("club-a")).toBe(`/public/club-a/sondages/${poll.id}`);
     expect(JSON.stringify(notifyMock.mock.calls.map((c) => (c as unknown as [unknown, unknown])[1]))).not.toContain("MESSAGE-SENTINELLE");
     expect(body.reminders.history[0]).toMatchObject({ automatic: false, count: 2, message: "MESSAGE-SENTINELLE" });
   });

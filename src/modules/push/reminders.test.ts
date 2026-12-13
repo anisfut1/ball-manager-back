@@ -232,6 +232,13 @@ describe("rappels automatiques : historique et limites partagés avec les relanc
       expect(rows()).toHaveLength(1);
     });
 
+    it.each(["club", "team"])("rappel automatique (%s) : le lien mène à l'espace licencié", async (scope) => {
+      seedPoll({ scope });
+      await runReminders(db());
+      expect(byKey("poll-auto:")).toHaveLength(1);
+      expect(byKey("poll-auto:")[0]!.path).toBe(`/public/club-a/sondages/${POLL}`);
+    });
+
     it("fenêtre : 48 h avant la fin au plus, 2 h au moins ; brouillon, clos ou échu : rien", async () => {
       seedPoll({}, 60);
       await runReminders(db());
