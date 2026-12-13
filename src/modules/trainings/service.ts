@@ -384,7 +384,13 @@ export async function listOccurrences(ctx: TrainingCtx, input: { teamIds: string
 export async function occurrenceDetail(ctx: TrainingCtx, occurrenceId: string) {
   const occurrence = await loadOccurrence(ctx, occurrenceId);
   requireManage(ctx, occurrence.team_id);
-  const [[training], rosterMap, responses, marks] = await Promise.all([toDtos(ctx, [occurrence]), rosters(ctx, [occurrence.team_id]), responsesFor(ctx, [occurrence.id]), attendanceFor(ctx, [occurrence.id])]);
+  const [[training], rosterMap, responses, marks, reminders] = await Promise.all([
+    toDtos(ctx, [occurrence]),
+    rosters(ctx, [occurrence.team_id]),
+    responsesFor(ctx, [occurrence.id]),
+    attendanceFor(ctx, [occurrence.id]),
+    reminderStatus(ctx.db, { clubId: ctx.clubId, subjectType: "training", subjectId: occurrence.id }),
+  ]);
   const byLicencie = new Map(responses.map((r) => [r.licencie_id, r]));
   const markOf = new Map(marks.map((m) => [m.licencie_id, m.status]));
   const order: Record<string, number> = { PRESENT: 0, UNCERTAIN: 1, ABSENT: 2 };
@@ -395,7 +401,7 @@ export async function occurrenceDetail(ctx: TrainingCtx, occurrenceId: string) {
     })
     .sort((a, b) => (a.response ? order[a.response]! : 3) - (b.response ? order[b.response]! : 3) || a.licencie.lastName.localeCompare(b.licencie.lastName, "fr"));
   await attachPhotos(ctx.photos, roster.map((entry) => entry.licencie));
-  return { training: training!, roster };
+  return { training: training!, roster, reminders };
 }
 
 /** Modifier UNE séance (date, horaires, lieu) : la série n'est jamais modifiée. */

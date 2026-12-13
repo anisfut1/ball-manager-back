@@ -140,6 +140,7 @@ export async function pollPublicDetail(ctx: PollPublicCtx, viewers: readonly Pol
     people: view.people,
     open: isOpen({ status: view.row.status, closes_at: view.row.closes_at }, now),
     results: await visibleResults(ctx, view),
+    resultsVisibility: view.row.results_visibility,
   };
 }
 
