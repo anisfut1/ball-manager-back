@@ -188,6 +188,15 @@ function validateAudience(raw: PollAudienceDto, people: readonly Person[], teams
   return { type: "teams", categories: [], noCategory: false, teamIds };
 }
 
+/**
+ * Membres des équipes données : LA seule définition de « qui est dans une équipe » pour les sondages
+ * (audience `teams` de l'envoi, équipes proposables). Aujourd'hui : `licencies.team_id`.
+ * À étendre aux équipes secondaires d'un licencié : modifier ici, et nulle part ailleurs.
+ */
+export function teamMembers(people: readonly Person[], teamIds: readonly string[]): Person[] {
+  return people.filter((p) => p.teamId !== null && teamIds.includes(p.teamId));
+}
+
 export function audiencePeople(people: readonly Person[], audience: Audience): Person[] {
   switch (audience.type) {
     case "all":
@@ -197,7 +206,7 @@ export function audiencePeople(people: readonly Person[], audience: Audience): P
     case "categories":
       return people.filter((p) => (p.category === null ? audience.noCategory : audience.categories.includes(p.category)));
     case "teams":
-      return people.filter((p) => p.teamId !== null && audience.teamIds.includes(p.teamId));
+      return teamMembers(people, audience.teamIds);
   }
 }
 
