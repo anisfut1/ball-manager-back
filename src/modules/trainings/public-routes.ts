@@ -279,7 +279,7 @@ publicTrainingsRouter.post("/action-center", async (c) => {
   // Maillots (Lot 3) : « Vous êtes en charge du lavage des maillots après le match ».
   actions.push(...((await laundryHomeActions(ctx, people.map((p) => ({ licencieId: p.licencieId, firstName: p.firstName, teamId: p.teamId, coachTeams: p.actor.coachTeamList })))) as ActionCenterDto["actions"]));
 
-  // Sondages du club : une action par sondage ouvert dont une personne suivie est destinataire.
+  // Sondages : une action par sondage ouvert, ou clos à la main avant sa date de fin, dont une personne suivie est destinataire.
   actions.push(...(await pollHomeActions({ db, clubId: club.id }, people.map((p) => ({ licencieId: p.licencieId, firstName: p.firstName })))));
 
   // Priorité (retour du club) : réponses attendues, puis convocations à confirmer, puis le coach, puis le reste ; chronologique.
@@ -288,7 +288,8 @@ publicTrainingsRouter.post("/action-center", async (c) => {
     if (a.type === "MATCH_AVAILABILITY") return a.currentResponse ? 3 : 0;
     if (a.type === "CONVOCATION_RESPONSE") return a.currentResponse === "PENDING" && !a.matchClosed ? 1 : 3;
     if (a.type === "LAUNDRY_DUTY") return a.seenAt ? 3 : 1;
-    if (a.type === "CLUB_POLL") return a.people.some((p) => !p.currentResponse) ? 0 : 3;
+    // Un sondage clos (lecture seule) passe après tout ce qui attend une réponse.
+    if (a.type === "CLUB_POLL") return a.open && a.people.some((p) => !p.currentResponse) ? 0 : 3;
     return 2;
   };
   const when = (a: ActionCenterDto["actions"][number]): string => (a.type === "CLUB_POLL" ? a.poll.closesAt : "training" in a ? a.training.startsAt : (a.match.startsAt ?? ""));

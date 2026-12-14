@@ -1,9 +1,8 @@
 import { badRequest, conflict, forbidden } from "../../api-error.js";
 import type { CreateTeamPollDto, PollDto, PollRecipientListDto, PollRemindDto, PollRemindResultDto, PollResultsDto, TeamPollListDto } from "../../contracts/polls.js";
 import { canManageTeam, type TrainingActor } from "../trainings/service.js";
-import { trainingRosters } from "../reminders/training.js";
 import { pollNotFound } from "./public-service.js";
-import { UUID_PATTERN, checkedClosesAt, checkedOptions, closePoll, deletePoll, fetchAll, freezeAndNotify, getPoll, insertOptions, isOpen, loadPeople, loadTeams, pollRecipients, pollResults, reachableSet, remindPollAs, TEAM_POLL_REMINDER_BODY, type PollCore, type PollRow, type RecipientFilter } from "./service.js";
+import { UUID_PATTERN, checkedClosesAt, checkedOptions, closePoll, deletePoll, fetchAll, freezeAndNotify, getPoll, insertOptions, isOpen, loadPeople, loadTeams, pollRecipients, pollResults, reachableSet, remindPollAs, TEAM_POLL_REMINDER_BODY, type Person, type PollCore, type PollRow, type RecipientFilter } from "./service.js";
 
 /**
  * Sondages d'équipe, côté coach (espace public, sans compte obligatoire).
@@ -11,8 +10,12 @@ import { UUID_PATTERN, checkedClosesAt, checkedOptions, closePoll, deletePoll, f
  * - Droits : ceux de la Vie d'équipe (`canManageTeam`), jamais une règle à part.
  * - Un sondage d'équipe n'est visible que de qui gère TOUTES ses équipes ;
  *   sinon, comme pour un sondage inconnu : 404 `POLL_NOT_FOUND`.
- * - Destinataires figés = licenciés actifs des équipes, hors coachs de l'équipe
- *   (même règle que les entraînements : `reminders/training.ts`).
+ * - Destinataires figés = licenciés actifs dont l'équipe principale est une équipe visée
+ *   (coachs compris) + licenciés actifs qui coachent une équipe visée, sans doublon
+ *   (`teamPollAudience`). Règle propre aux sondages : les entraînements, eux, excluent
+ *   les coachs (`reminders/training.ts`).
+ * - Le créateur (fiche qui signe) est destinataire comme les autres, mais jamais notifié
+ *   de son propre sondage (envoi, relance manuelle, relance automatique).
  */
 
 /** Ce que la route connaît de l'appelant : droits fusionnés, personnes suivies (dans l'ordre de `tokens`), compte éventuel. */
@@ -41,6 +44,16 @@ export function signingLicencieId(caller: TeamPollCaller, teamIds: readonly stri
     people.find((p) => p.isAdmin) ??
     null
   )?.licencieId ?? null;
+}
+
+/**
+ * Destinataires d'un sondage d'équipe : l'union, sans doublon, des licenciés dont `teamId` est une équipe
+ * visée (coachs compris) et de ceux qui coachent une équipe visée (même si leur équipe principale est une autre).
+ * `people` : licenciés ACTIFS. Chacun garde sa propre fiche (catégorie et équipe principale figées telles quelles).
+ */
+export function teamPollAudience(people: readonly Person[], teamIds: readonly string[]): Person[] {
+  const targeted = new Set(teamIds);
+  return people.filter((p) => (p.teamId !== null && targeted.has(p.teamId)) || p.coachedTeamIds.some((t) => targeted.has(t)));
 }
 
 /** Équipes gérées par l'appelant parmi `teamIds` : toutes ou rien (un seul oubli suffit à refuser). */
@@ -72,12 +85,11 @@ export async function createTeamPoll(ctx: PollCore, caller: TeamPollCaller, dto:
     if ((await openTeamPollCount(ctx, teamId, now)) >= TEAM_POLL_MAX_OPEN) throw conflict(`Cette équipe a déjà ${TEAM_POLL_MAX_OPEN} sondages ouverts : clos-en un avant d'en créer un autre.`, "TOO_MANY_OPEN_TEAM_POLLS");
   }
 
-  const rosters = await trainingRosters(ctx.db, ctx.clubId, teamIds);
-  const playerIds = new Set([...rosters.values()].flat().map((p) => p.id));
-  const people = (await loadPeople(ctx.db, ctx.clubId, teams)).filter((p) => playerIds.has(p.id));
+  const people = teamPollAudience(await loadPeople(ctx.db, ctx.clubId, teams), teamIds);
   const reachable = await reachableSet(ctx.db, ctx.clubId);
   if (!people.some((p) => reachable.has(p.id))) throw conflict("Personne ne peut voir ce sondage dans l'app : l'audience est vide.", "POLL_EMPTY_AUDIENCE");
 
+  const signingId = signingLicencieId(caller, teamIds);
   const { data, error } = await ctx.db
     .from("club_polls")
     .insert({
@@ -94,14 +106,14 @@ export async function createTeamPoll(ctx: PollCore, caller: TeamPollCaller, dto:
       results_visibility: dto.resultsVisibility ?? "staff",
       auto_remind: dto.autoRemind ?? true,
       created_by: caller.accountUserId,
-      created_by_licencie_id: signingLicencieId(caller, teamIds),
+      created_by_licencie_id: signingId,
     })
     .select("id")
     .single();
   if (error || !data) throw new Error(`Création du sondage échouée : ${error?.message}`);
   try {
     await insertOptions(ctx, data.id, labels);
-    await freezeAndNotify(ctx, { id: data.id }, people, reachable, { title: TEAM_POLL_NEW_TITLE, body: TEAM_POLL_NEW_BODY }, now);
+    await freezeAndNotify(ctx, { id: data.id }, people, reachable, { title: TEAM_POLL_NEW_TITLE, body: TEAM_POLL_NEW_BODY }, now, signingId);
   } catch (e) {
     // Pas de brouillon d'équipe orphelin. Mais un sondage déjà envoyé (échec de la notification) garde ses
     // destinataires figés : on ne le supprime pas, comme pour l'envoi admin.

@@ -11,9 +11,17 @@ const db = () => buildFakeClubSupabase(state);
 const CLUB = { id: "aaaaaaaa-0000-0000-0000-000000000000", slug: "club-a", name: "Club A", short_name: null, logo_url: null, accent_color: null, timezone: "Europe/Paris", status: "active" as const, ffbb_club_id: "A1", ffbb_enabled: true, ffbb_next_sync_at: null };
 const U15 = "11111111-1111-4111-8111-000000000015";
 const HUGO = "44444444-4444-4444-8444-000000000002";
+const CREATOR = "44444444-4444-4444-8444-0000000000c1";
 const POLL = "99999999-9999-4999-8999-000000000001";
 const NOW = new Date("2026-12-04T11:00:00.000Z");
 const outbox = () => state.notificationOutbox as { kind: string; dedupe_key: string; licencie_ids: string[]; title: string; body: string }[];
+
+/** Le créateur du sondage est aussi destinataire joignable et n'a pas répondu. */
+function seedWithCreator(scope: "club" | "team") {
+  seed(scope);
+  state.clubPolls[0]!.created_by_licencie_id = CREATOR;
+  state.clubPollRecipients.push({ poll_id: POLL, club_id: CLUB.id, licencie_id: CREATOR, category: null, team_id: null, reachable: true });
+}
 
 function seed(scope: "club" | "team") {
   state.clubPolls.push({
@@ -51,5 +59,27 @@ describe("rappel automatique d'un sondage", () => {
     const [n] = outbox().filter((o) => o.dedupe_key === `poll-auto:${POLL}`);
     expect(n).toMatchObject({ kind: "POLL_REMINDER", title: "Réponse attendue", body: "Le club attend ta réponse à un sondage." });
     expect(JSON.stringify(outbox())).not.toMatch(/SENTINELLE/);
+  });
+
+  it("sondage d'équipe : le créateur, destinataire sans réponse, n'est jamais relancé", async () => {
+    seedWithCreator("team");
+    await runReminders(db());
+    const [n] = outbox().filter((o) => o.dedupe_key === `poll-auto:${POLL}`);
+    expect(n!.licencie_ids).toEqual([HUGO]);
+    expect(state.responseReminders[0]).toMatchObject({ automatic: true, licencie_ids: [HUGO] });
+  });
+
+  it("sondage d'équipe dont le créateur est seul sans réponse : aucune relance", async () => {
+    seedWithCreator("team");
+    state.clubPollResponses.push({ poll_id: POLL, club_id: CLUB.id, licencie_id: HUGO, option_ids: [], text_answer: null, answered_at: NOW.toISOString() });
+    await runReminders(db());
+    expect(outbox().filter((o) => o.dedupe_key === `poll-auto:${POLL}`)).toEqual([]);
+  });
+
+  it("sondage du club : le créateur, destinataire sans réponse, est relancé comme les autres", async () => {
+    seedWithCreator("club");
+    await runReminders(db());
+    const [n] = outbox().filter((o) => o.dedupe_key === `poll-auto:${POLL}`);
+    expect([...n!.licencie_ids].sort()).toEqual([HUGO, CREATOR].sort());
   });
 });

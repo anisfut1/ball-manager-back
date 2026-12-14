@@ -1604,7 +1604,7 @@ registry.registerPath({ method: "post", path: "/v1/public/clubs/{clubSlug}/team-
     path: base,
     request: { params: clubSlugParam, ...body(CreateTeamPollDtoSchema) },
     responses: {
-      200: jsonResponse("Sondage d'équipe créé ET envoyé (destinataires figés : joueurs des équipes, hors coachs de l'équipe)", PollDtoSchema),
+      200: jsonResponse("Sondage d'équipe créé ET envoyé (destinataires figés : licenciés des équipes, coachs compris, et licenciés qui coachent une de ces équipes ; le créateur répond mais n'est jamais notifié)", PollDtoSchema),
       ...errorResponses,
       ...validationResponses,
       403: jsonResponse("L'appelant ne gère pas toutes les équipes (NOT_TEAM_COACH)", ErrorEnvelopeSchema),

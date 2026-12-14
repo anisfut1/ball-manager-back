@@ -70,6 +70,8 @@ export type PollRow = {
   closes_at: string;
   closed_at: string | null;
   created_at: string;
+  /** Fiche qui signe le sondage (sondage d'équipe : jamais notifiée de son propre sondage). */
+  created_by_licencie_id: string | null;
 };
 type RecipientRow = { poll_id: string; licencie_id: string; category: string | null; team_id: string | null; reachable: boolean };
 type ResponseRow = { poll_id: string; licencie_id: string; option_ids: string[] | null; text_answer: string | null; answered_at: string };
@@ -90,6 +92,8 @@ export interface Person {
   teamId: string | null;
   category: string | null;
   staff: boolean;
+  /** Équipes coachées (lien personnel) : vide si la fiche n'est pas coach. Même règle que `coachesTeam`. */
+  coachedTeamIds: string[];
 }
 
 // ─── Lecture ─────────────────────────────────────────────────────────────────
@@ -117,7 +121,7 @@ export async function loadPeople(db: DbClient, clubId: string, teams: Map<string
     (from, to) =>
       db
         .from("licencies")
-        .select("id, first_name, last_name, team_id, category_label, public_admin, public_coordinator, public_coach")
+        .select("id, first_name, last_name, team_id, category_label, public_admin, public_coordinator, public_coach, coached_team_ids")
         .eq("club_id", clubId)
         .eq("active", true)
         .order("id")
@@ -131,6 +135,7 @@ export async function loadPeople(db: DbClient, clubId: string, teams: Map<string
     teamId: l.team_id ?? null,
     category: pollCategoryOf({ teamCategory: l.team_id ? (teams.get(l.team_id)?.category ?? null) : null, categoryLabel: l.category_label }),
     staff: l.public_admin === true || l.public_coordinator === true || l.public_coach === true,
+    coachedTeamIds: l.public_coach === true ? (l.coached_team_ids ?? []) : [],
   }));
 }
 
@@ -458,8 +463,10 @@ export interface PollNotificationText {
  * (deux envois simultanés ne figent pas deux fois), enregistre les destinataires
  * (catégorie, équipe, « joignable »), notifie. 409 `POLL_EMPTY_AUDIENCE` si
  * personne n'est joignable. Partagé par les sondages du club et d'équipe.
+ * `silentLicencieId` : destinataire comme les autres (figé, compté, joignable)
+ * mais jamais notifié (le créateur d'un sondage d'équipe).
  */
-export async function freezeAndNotify(ctx: PollCore, row: Pick<PollRow, "id">, people: readonly Person[], reachable: ReadonlySet<string>, text: PollNotificationText, now: Date): Promise<void> {
+export async function freezeAndNotify(ctx: PollCore, row: Pick<PollRow, "id">, people: readonly Person[], reachable: ReadonlySet<string>, text: PollNotificationText, now: Date, silentLicencieId: string | null = null): Promise<void> {
   const reachableIds = people.filter((p) => reachable.has(p.id)).map((p) => p.id);
   if (reachableIds.length === 0) throw conflict("Personne ne peut voir ce sondage dans l'app : l'audience est vide.", "POLL_EMPTY_AUDIENCE");
 
@@ -487,11 +494,13 @@ export async function freezeAndNotify(ctx: PollCore, row: Pick<PollRow, "id">, p
     throw e;
   }
 
+  const notified = reachableIds.filter((id) => id !== silentLicencieId);
+  if (notified.length === 0) return;
   await notify(ctx.db, {
     clubId: ctx.clubId,
     kind: "POLL_NEW",
     dedupeKey: `poll:${row.id}:new`,
-    licencieIds: reachableIds,
+    licencieIds: notified,
     title: text.title,
     body: text.body,
     path: (slug) => paths.poll(slug, row.id),
@@ -687,8 +696,10 @@ export async function remindPollAs(ctx: PollCore, pollId: string, dto: PollRemin
   const all = await loadEntries(ctx, row.id);
   const categories = await checkFilterCategories(ctx, all, dto.categories);
   const wanted = dto.licencieIds ? new Set(dto.licencieIds) : null;
+  // Sondage d'équipe : la fiche qui le signe répond comme les autres mais n'est jamais relancée.
+  const silent = row.scope === "team" ? row.created_by_licencie_id : null;
   const targets = all
-    .filter((e) => e.recipient.reachable && !e.response)
+    .filter((e) => e.recipient.reachable && !e.response && (silent === null || e.recipient.licencie_id !== silent))
     .filter((e) => !categories || categories.has(e.recipient.category))
     .filter((e) => !wanted || wanted.has(e.recipient.licencie_id))
     .map((e) => e.recipient.licencie_id);

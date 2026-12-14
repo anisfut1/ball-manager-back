@@ -212,8 +212,11 @@ export const PollPublicPersonDtoSchema = z
   .openapi("PollPublicPerson");
 export type PollPublicPersonDto = z.infer<typeof PollPublicPersonDtoSchema>;
 
-/** Action `CLUB_POLL` de l'accueil : une par sondage, avec les personnes suivies qui en sont destinataires. */
-export const ClubPollActionSchema = z.object({ type: z.literal("CLUB_POLL"), poll: PollPublicDtoSchema, people: z.array(PollPublicPersonDtoSchema) }).openapi("ClubPollAction");
+/**
+ * Action `CLUB_POLL` de l'accueil : une par sondage, avec les personnes suivies qui en sont destinataires.
+ * `open` : false pour un sondage clos à la main, encore affiché en lecture seule jusqu'à sa date de fin.
+ */
+export const ClubPollActionSchema = z.object({ type: z.literal("CLUB_POLL"), open: z.boolean(), poll: PollPublicDtoSchema, people: z.array(PollPublicPersonDtoSchema) }).openapi("ClubPollAction");
 export type ClubPollAction = z.infer<typeof ClubPollActionSchema>;
 
 export const PollPublicRequestDtoSchema = z.object({ tokens: z.array(z.string().min(1)).min(1).max(8) }).openapi("PollPublicRequestDto");

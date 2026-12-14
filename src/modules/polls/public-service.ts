@@ -55,7 +55,7 @@ interface PollView {
  * choix et la réponse de chaque personne. Requêtes en nombre fixe (jamais une
  * par sondage ni par personne). `pollId` restreint à un sondage.
  */
-async function loadViews(ctx: PollPublicCtx, viewers: readonly PollViewer[], filter: { pollId?: string; sentOnly: boolean }): Promise<PollView[]> {
+async function loadViews(ctx: PollPublicCtx, viewers: readonly PollViewer[], filter: { pollId?: string; published: boolean }): Promise<PollView[]> {
   if (viewers.length === 0) return [];
   const ids = viewers.map((v) => v.licencieId);
 
@@ -67,7 +67,7 @@ async function loadViews(ctx: PollPublicCtx, viewers: readonly PollViewer[], fil
   if (pollIds.length === 0) return [];
 
   let pollQuery = ctx.db.from("club_polls").select(POLL_COLUMNS).eq("club_id", ctx.clubId).in("id", pollIds);
-  if (filter.sentOnly) pollQuery = pollQuery.eq("status", "sent");
+  if (filter.published) pollQuery = pollQuery.in("status", ["sent", "closed"]);
   const [{ data: polls, error: pollError }, { data: options }, { data: responses }, { data: reminders }] = await Promise.all([
     pollQuery,
     ctx.db.from("club_poll_options").select("id, poll_id, position, label").eq("club_id", ctx.clubId).in("poll_id", pollIds).order("position"),
@@ -120,18 +120,22 @@ function toPublicPoll(view: PollView, teams: Map<string, string>): PollPublicDto
   };
 }
 
-/** Accueil « À faire » : une action `CLUB_POLL` par sondage ouvert dont une personne suivie est destinataire. */
+/**
+ * Accueil « À faire » : une action `CLUB_POLL` par sondage envoyé OU clos à la main dont la date de fin est
+ * dans le futur et dont une personne suivie est destinataire. `open` distingue le sondage qui attend une
+ * réponse de celui qui reste visible en lecture seule jusqu'à sa date de fin.
+ */
 export async function pollHomeActions(ctx: PollPublicCtx, viewers: readonly PollViewer[], now: Date = new Date()): Promise<ClubPollAction[]> {
-  const views = (await loadViews(ctx, viewers, { sentOnly: true })).filter((v) => isOpen({ status: v.row.status, closes_at: v.row.closes_at }, now));
+  const views = (await loadViews(ctx, viewers, { published: true })).filter((v) => now.getTime() < Date.parse(v.row.closes_at));
   if (views.length === 0) return [];
   const teams = await teamNames(ctx, views.map((v) => v.row));
-  return views.map((view) => ({ type: "CLUB_POLL" as const, poll: toPublicPoll(view, teams), people: view.people }));
+  return views.map((view) => ({ type: "CLUB_POLL" as const, open: isOpen({ status: view.row.status, closes_at: view.row.closes_at }, now), poll: toPublicPoll(view, teams), people: view.people }));
 }
 
 /** Détail d'un sondage pour les personnes suivies qui en sont destinataires ; 404 sinon. */
 export async function pollPublicDetail(ctx: PollPublicCtx, viewers: readonly PollViewer[], pollId: string, now: Date = new Date()): Promise<PollPublicDetailDto> {
   if (!UUID_PATTERN.test(pollId)) throw pollNotFound();
-  const view = (await loadViews(ctx, viewers, { pollId, sentOnly: false }))[0];
+  const view = (await loadViews(ctx, viewers, { pollId, published: false }))[0];
   // Un brouillon n'a pas de destinataires : même 404 que pour un sondage inconnu.
   if (!view || view.people.length === 0) throw pollNotFound();
   const teams = await teamNames(ctx, [view.row]);
@@ -187,7 +191,7 @@ export async function respondToPoll(
   now: Date = new Date(),
 ): Promise<PollPublicDetailDto> {
   if (!UUID_PATTERN.test(pollId) || !viewers.some((v) => v.licencieId === dto.licencieId)) throw pollNotFound();
-  const view = (await loadViews(ctx, viewers.filter((v) => v.licencieId === dto.licencieId), { pollId, sentOnly: false }))[0];
+  const view = (await loadViews(ctx, viewers.filter((v) => v.licencieId === dto.licencieId), { pollId, published: false }))[0];
   if (!view || view.people.length === 0) throw pollNotFound();
   if (!isOpen({ status: view.row.status, closes_at: view.row.closes_at }, now)) throw conflict("Ce sondage est clos.", "POLL_CLOSED");
   const fields = answerFields(view.row, view.options, dto);

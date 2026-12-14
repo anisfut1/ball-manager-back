@@ -164,11 +164,34 @@ describe("accueil : action CLUB_POLL", () => {
     expect(pollActions(await homeOf("parent", [K1, K2]))[0]!.people).toHaveLength(2);
   });
 
-  it("disparaît après closes_at et après la clôture ; un brouillon est absent", async () => {
+  it("disparaît après closes_at ; un brouillon est absent ; un clos échu aussi", async () => {
     seedPoll({ closesInDays: -1 });
-    seedPoll({ status: "closed" });
+    seedPoll({ status: "closed", closesInDays: -1 });
     seedPoll({ status: "draft" });
     expect(pollActions(await homeOf("parent", [K1, K2]))).toEqual([]);
+  });
+
+  it("clos à la main avant sa date de fin : reste à l'accueil en lecture seule (open: false) ; un ouvert a open: true", async () => {
+    const open = seedPoll({ closesInDays: 5 });
+    const closed = seedPoll({ status: "closed", closesInDays: 3 });
+    const actions = pollActions(await homeOf("parent", [K1, K2]));
+    expect(actions.map((a) => [a.poll.id, a.open])).toEqual([[open.id, true], [closed.id, false]]);
+  });
+
+  it("sondage clos : disparaît de l'accueil une fois closes_at passé", async () => {
+    seedPoll({ status: "closed", closesInDays: 1 });
+    expect(pollActions(await homeOf("parent", [K1, K2]))).toHaveLength(1);
+    vi.setSystemTime(new Date(NOW.getTime() + 2 * 86_400_000));
+    expect(pollActions(await homeOf("parent", [K1, K2]))).toEqual([]);
+  });
+
+  it("tri : un sondage clos passe après toute action en attente, même si sa fin est plus proche", async () => {
+    const closed = seedPoll({ status: "closed", closesInDays: 1 });
+    const pending = seedPoll({ closesInDays: 9 });
+    const answered = seedPoll({ closesInDays: 2 });
+    for (const k of [K1, K2]) seedResponse(answered.id, k, { option_ids: [answered.optionIds[0]!] });
+    const home = await homeOf("parent", [K1, K2]);
+    expect(pollActions(home).map((a) => a.poll.id)).toEqual([pending.id, closed.id, answered.id]);
   });
 
   it("ouvert puis clos : l'action disparaît quand le temps passe", async () => {
