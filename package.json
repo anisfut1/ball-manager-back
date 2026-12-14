@@ -28,7 +28,7 @@
     "@sparticuz/chromium": "^158.0.1",
     "@supabase/supabase-js": "^2.120.0",
     "cheerio": "^1.2.0",
-    "hono": "^4.13.23",
+    "hono": "^5.0.1",
     "jszip": "^3.10.2",
     "pdfjs-dist": "^6.5.438",
     "playwright-core": "^1.66.0",
