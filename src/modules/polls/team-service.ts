@@ -14,6 +14,8 @@ import { UUID_PATTERN, checkedClosesAt, checkedOptions, closePoll, deletePoll, f
  *   (coachs compris) + licenciés actifs qui coachent une équipe visée, sans doublon
  *   (`teamPollAudience`). Règle propre aux sondages : les entraînements, eux, excluent
  *   les coachs (`reminders/training.ts`).
+ * - Le créateur (fiche qui signe) est destinataire comme les autres, mais jamais notifié
+ *   de son propre sondage (envoi, relance manuelle, relance automatique).
  */
 
 /** Ce que la route connaît de l'appelant : droits fusionnés, personnes suivies (dans l'ordre de `tokens`), compte éventuel. */
@@ -87,6 +89,7 @@ export async function createTeamPoll(ctx: PollCore, caller: TeamPollCaller, dto:
   const reachable = await reachableSet(ctx.db, ctx.clubId);
   if (!people.some((p) => reachable.has(p.id))) throw conflict("Personne ne peut voir ce sondage dans l'app : l'audience est vide.", "POLL_EMPTY_AUDIENCE");
 
+  const signingId = signingLicencieId(caller, teamIds);
   const { data, error } = await ctx.db
     .from("club_polls")
     .insert({
@@ -103,14 +106,14 @@ export async function createTeamPoll(ctx: PollCore, caller: TeamPollCaller, dto:
       results_visibility: dto.resultsVisibility ?? "staff",
       auto_remind: dto.autoRemind ?? true,
       created_by: caller.accountUserId,
-      created_by_licencie_id: signingLicencieId(caller, teamIds),
+      created_by_licencie_id: signingId,
     })
     .select("id")
     .single();
   if (error || !data) throw new Error(`Création du sondage échouée : ${error?.message}`);
   try {
     await insertOptions(ctx, data.id, labels);
-    await freezeAndNotify(ctx, { id: data.id }, people, reachable, { title: TEAM_POLL_NEW_TITLE, body: TEAM_POLL_NEW_BODY }, now);
+    await freezeAndNotify(ctx, { id: data.id }, people, reachable, { title: TEAM_POLL_NEW_TITLE, body: TEAM_POLL_NEW_BODY }, now, signingId);
   } catch (e) {
     // Pas de brouillon d'équipe orphelin. Mais un sondage déjà envoyé (échec de la notification) garde ses
     // destinataires figés : on ne le supprime pas, comme pour l'envoi admin.

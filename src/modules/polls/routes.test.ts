@@ -371,6 +371,15 @@ describe("envoi", () => {
     expect(notifyMock).toHaveBeenCalledTimes(1);
   });
 
+  it("sondage du club : le créateur, s'il est destinataire, est notifié à l'envoi comme les autres (lot 8a : seuls les sondages d'équipe l'excluent)", async () => {
+    // L'admin signe avec la fiche d'Ana (joignable, destinataire de « tous »).
+    (state.memberships.find((m) => m.id === "55555555-5555-4555-8555-000000000001") as { licencie_id?: string }).licencie_id = ANA;
+    const sent = await sentPoll();
+    expect(state.clubPolls.find((p) => p.id === sent.id)).toMatchObject({ scope: "club", created_by_licencie_id: ANA });
+    const input = (notifyMock.mock.calls[0] as unknown as [unknown, { licencieIds: string[] }])[1];
+    expect([...input.licencieIds].sort()).toEqual([ANA, BEN, EVA].sort());
+  });
+
   it("audience sans joignable : 409 POLL_EMPTY_AUDIENCE, le brouillon reste un brouillon", async () => {
     const poll = await createPoll({ audience: { type: "categories", categories: ["U11"] } });
     const res = await polls(`/${poll.id}/send`, { method: "POST" });
@@ -595,6 +604,14 @@ describe("relance des joignables sans réponse", () => {
     vi.setSystemTime(base);
   });
   afterEach(() => vi.useRealTimers());
+
+  it("sondage du club : le créateur, destinataire sans réponse, est relancé comme les autres", async () => {
+    (state.memberships.find((m) => m.id === "55555555-5555-4555-8555-000000000001") as { licencie_id?: string }).licencie_id = ANA;
+    const poll = await sentPoll();
+    const res = await remind(poll.id);
+    expect((await json<PollRemindResultDto>(res)).reminded).toBe(3);
+    expect([...sent()[0]!.licencieIds].sort()).toEqual([ANA, BEN, EVA].sort());
+  });
 
   it("enregistre la relance (joignables sans réponse seulement) et notifie sans texte libre", async () => {
     const poll = await sentPoll();
