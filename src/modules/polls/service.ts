@@ -90,6 +90,8 @@ export interface Person {
   teamId: string | null;
   category: string | null;
   staff: boolean;
+  /** Équipes coachées (lien personnel) : vide si la fiche n'est pas coach. Même règle que `coachesTeam`. */
+  coachedTeamIds: string[];
 }
 
 // ─── Lecture ─────────────────────────────────────────────────────────────────
@@ -117,7 +119,7 @@ export async function loadPeople(db: DbClient, clubId: string, teams: Map<string
     (from, to) =>
       db
         .from("licencies")
-        .select("id, first_name, last_name, team_id, category_label, public_admin, public_coordinator, public_coach")
+        .select("id, first_name, last_name, team_id, category_label, public_admin, public_coordinator, public_coach, coached_team_ids")
         .eq("club_id", clubId)
         .eq("active", true)
         .order("id")
@@ -131,6 +133,7 @@ export async function loadPeople(db: DbClient, clubId: string, teams: Map<string
     teamId: l.team_id ?? null,
     category: pollCategoryOf({ teamCategory: l.team_id ? (teams.get(l.team_id)?.category ?? null) : null, categoryLabel: l.category_label }),
     staff: l.public_admin === true || l.public_coordinator === true || l.public_coach === true,
+    coachedTeamIds: l.public_coach === true ? (l.coached_team_ids ?? []) : [],
   }));
 }
 

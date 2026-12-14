@@ -465,7 +465,7 @@ Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits v
 
 | Méthode | Route | Accès | Description |
 |---|---|---|---|
-| POST | `/v1/public/clubs/:clubSlug/team-polls` | Public (lien perso si action) | Sondage d'équipe créé ET envoyé (destinataires figés : joueurs des équipes, hors coachs de l'équipe) |
+| POST | `/v1/public/clubs/:clubSlug/team-polls` | Public (lien perso si action) | Sondage d'équipe créé ET envoyé (destinataires figés : licenciés des équipes, coachs compris, et licenciés qui coachent une de ces équipes ; le créateur répond mais n'est jamais notifié) |
 | POST | `/v1/public/clubs/:clubSlug/team-polls/:pollId/close` | Public (lien perso si action) | Sondage clos |
 | POST | `/v1/public/clubs/:clubSlug/team-polls/:pollId/delete` | Public (lien perso si action) | Sondage supprimé définitivement |
 | POST | `/v1/public/clubs/:clubSlug/team-polls/:pollId/recipients` | Public (lien perso si action) | Destinataires, paginés (même contrat que l'admin ; ni e-mail, ni téléphone, ni licence) |
