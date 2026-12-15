@@ -60,7 +60,7 @@ function lic(id: string, firstName: string, extra: Record<string, unknown> = {})
 
 const call = (path: string, body: unknown, headers: Record<string, string> = {}, clubSlug = "club-a") =>
   app.request(`/v1/public/clubs/${clubSlug}/team-polls${path}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
-const input = (who: string, extra: Record<string, unknown> = {}) => ({ tokens: [tokenOf(who)], teamIds: [U15F], question: "Qui vient au tournoi ?", answerType: "single", options: ["Oui", "Non"], closesAt: inDays(5), ...extra });
+const input = (who: string, extra: Record<string, unknown> = {}) => ({ tokens: [tokenOf(who)], teamIds: [U15F], title: "Tournoi de Noël", question: "Qui vient au tournoi ?", answerType: "single", options: ["Oui", "Non"], closesAt: inDays(5), ...extra });
 const create = (who: string, extra: Record<string, unknown> = {}) => call("", input(who, extra));
 
 beforeEach(() => {

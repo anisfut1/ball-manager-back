@@ -22,8 +22,12 @@ export const PollAudienceDtoSchema = z
   .openapi("PollAudienceDto");
 export type PollAudienceDto = z.infer<typeof PollAudienceDtoSchema>;
 
+/** Titre court d'un sondage (« Tournoi de Noël »), en plus de sa question. Obligatoire pour tout nouveau sondage. */
+export const PollTitleSchema = z.string({ error: "Donne un titre au sondage." }).trim().min(1, "Donne un titre au sondage.").max(80, "Le titre fait 80 caractères au plus.");
+
 export const CreatePollDtoSchema = z
   .object({
+    title: PollTitleSchema,
     question: z.string().trim().min(1, "Écris la question du sondage.").max(200, "La question fait 200 caractères au plus."),
     details: z.string().trim().max(1000, "Les précisions font 1000 caractères au plus.").nullish(),
     answerType: PollAnswerTypeSchema,
@@ -72,6 +76,8 @@ export const PollDtoSchema = z
   .object({
     id: z.string().uuid(),
     scope: z.enum(["club", "team"]),
+    /** `null` pour un sondage créé avant l'introduction du titre. */
+    title: z.string().nullable(),
     question: z.string(),
     details: z.string().nullable(),
     answerType: PollAnswerTypeSchema,
@@ -109,6 +115,8 @@ const PollOptionCountDtoSchema = z.object({ id: z.string().uuid(), label: z.stri
 export const PollResultsDtoSchema = z
   .object({
     pollId: z.string().uuid(),
+    /** `null` pour un sondage créé avant l'introduction du titre. */
+    title: z.string().nullable(),
     answerType: PollAnswerTypeSchema,
     status: PollStatusSchema,
     open: z.boolean(),
@@ -190,6 +198,8 @@ export const PollPublicDtoSchema = z
   .object({
     id: z.string().uuid(),
     scope: z.enum(["club", "team"]),
+    /** `null` pour un sondage créé avant l'introduction du titre. */
+    title: z.string().nullable(),
     question: z.string(),
     details: z.string().nullable(),
     answerType: PollAnswerTypeSchema,
@@ -291,6 +301,8 @@ export const TeamPollRecipientsRequestDtoSchema = z
 export const TeamPollSummaryDtoSchema = z
   .object({
     id: z.string().uuid(),
+    /** `null` pour un sondage créé avant l'introduction du titre. */
+    title: z.string().nullable(),
     question: z.string(),
     answerType: PollAnswerTypeSchema,
     /** Comme `PollDto` et `PollResultsDto` : `sent` ou `closed` (jamais `draft` ici). */

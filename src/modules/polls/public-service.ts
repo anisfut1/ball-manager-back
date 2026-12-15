@@ -25,6 +25,7 @@ export interface PollPublicCtx {
 type PollRow = {
   id: string;
   scope: "club" | "team";
+  title: string | null;
   question: string;
   details: string | null;
   answer_type: "single" | "multiple" | "text";
@@ -37,7 +38,7 @@ type OptionRow = { id: string; poll_id: string; position: number; label: string 
 type ResponseRow = { poll_id: string; licencie_id: string; option_ids: string[] | null; text_answer: string | null; updated_at: string };
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const POLL_COLUMNS = "id, scope, question, details, answer_type, audience_team_ids, status, results_visibility, closes_at";
+const POLL_COLUMNS = "id, scope, title, question, details, answer_type, audience_team_ids, status, results_visibility, closes_at";
 
 /** Même réponse pour « n'existe pas », « pas destinataire » et « pas suivi » : on ne révèle rien. */
 export function pollNotFound(): ApiError {
@@ -111,6 +112,7 @@ function toPublicPoll(view: PollView, teams: Map<string, string>): PollPublicDto
   return {
     id: row.id,
     scope: row.scope,
+    title: row.title ?? null,
     question: row.question,
     details: row.details,
     answerType: row.answer_type,

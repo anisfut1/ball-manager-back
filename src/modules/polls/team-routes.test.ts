@@ -61,7 +61,7 @@ function lic(id: string, firstName: string, extra: Record<string, unknown> = {})
 const call = (path: string, body: unknown, headers: Record<string, string> = {}, clubSlug = "club-a") =>
   app.request(`/v1/public/clubs/${clubSlug}/team-polls${path}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
 const asUser = (user: string) => ({ authorization: `Bearer jwt-${user}` });
-const input = (who: string, extra: Record<string, unknown> = {}) => ({ tokens: [tokenOf(who)], teamIds: [U15F], question: "Qui vient au tournoi ?", answerType: "single", options: ["Oui", "Non"], closesAt: inDays(5), ...extra });
+const input = (who: string, extra: Record<string, unknown> = {}) => ({ tokens: [tokenOf(who)], teamIds: [U15F], title: "Tournoi de Noël", question: "Qui vient au tournoi ?", answerType: "single", options: ["Oui", "Non"], closesAt: inDays(5), ...extra });
 const create = (who: string, extra: Record<string, unknown> = {}) => call("", input(who, extra));
 const notifications = () => notifyMock.mock.calls.map((c) => c[1] as { kind: string; title: string; body: string; licencieIds: string[] });
 
@@ -556,5 +556,37 @@ describe("lien des notifications : espace licencié", () => {
     const links = pathsOf().filter((n) => n.kind === "POLL_NEW" || n.kind === "POLL_REMINDER");
     expect(links.map((n) => n.kind)).toEqual(["POLL_NEW", "POLL_REMINDER"]);
     for (const n of links) expect(n.path("club-a")).toBe(`/public/club-a/sondages/${id}`);
+  });
+});
+
+describe("titre du sondage d'équipe", () => {
+  it("sans titre, vide ou de 81 caractères : 400, rien d'écrit ; les espaces sont retirés", async () => {
+    const { title: _title, ...withoutTitle } = input(COACH15);
+    const missing = await call("", withoutTitle);
+    expect(missing.status).toBe(400);
+    expect(JSON.stringify(await missing.json())).toContain("Donne un titre au sondage.");
+    expect((await create(COACH15, { title: "   " })).status).toBe(400);
+    const long = await create(COACH15, { title: "x".repeat(81) });
+    expect(long.status).toBe(400);
+    expect(JSON.stringify(await long.json())).toContain("Le titre fait 80 caractères au plus.");
+    expect(state.clubPolls).toHaveLength(0);
+    const ok = await create(COACH15, { title: "  Tournoi de Noël  " });
+    expect(ok.status).toBe(200);
+    expect((await json<PollDto>(ok)).title).toBe("Tournoi de Noël");
+    expect(state.clubPolls[0]?.title).toBe("Tournoi de Noël");
+  });
+
+  it("le titre est dans le résumé de la liste ; un ancien sondage donne null", async () => {
+    const id = await pollIdOf(await create(COACH15));
+    const legacy = seedRow({});
+    state.clubPolls.find((p) => p.id === legacy)!.title = null;
+    const { polls } = await json<{ polls: { id: string; title: string | null }[] }>(await call("/list", { tokens: [tokenOf(COACH15)] }));
+    expect(Object.fromEntries(polls.map((p) => [p.id, p.title]))).toEqual({ [id]: "Tournoi de Noël", [legacy]: null });
+  });
+
+  it("le titre est dans les résultats", async () => {
+    const id = await pollIdOf(await create(COACH15));
+    const results = await json<{ title: string | null }>(await call(`/${id}/results`, { tokens: [tokenOf(COACH15)] }));
+    expect(results.title).toBe("Tournoi de Noël");
   });
 });

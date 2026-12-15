@@ -73,7 +73,7 @@ const json = async <T>(res: Response) => (await res.json()) as T;
 const errorCode = async (res: Response) => (await res.json() as { error: { code: string } }).error.code;
 
 const inDays = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString();
-const draftBody = (over: Record<string, unknown> = {}) => ({ question: "Quel jour pour le repas du club ?", answerType: "single", options: ["Vendredi", "Samedi"], closesAt: inDays(7), audience: { type: "all" }, ...over });
+const draftBody = (over: Record<string, unknown> = {}) => ({ title: "Repas du club", question: "Quel jour pour le repas du club ?", answerType: "single", options: ["Vendredi", "Samedi"], closesAt: inDays(7), audience: { type: "all" }, ...over });
 
 async function createPoll(over: Record<string, unknown> = {}, as = "admin"): Promise<PollDto> {
   const res = await polls("", { method: "POST", body: draftBody(over), as });
@@ -509,11 +509,11 @@ describe("export CSV", () => {
     const bytes = new Uint8Array(await res.clone().arrayBuffer());
     expect([...bytes.slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
     const body = await res.text();
-    expect(body.startsWith("Prénom,Nom,Catégorie,Équipe,Joignable,Réponse,Date de réponse\r\n")).toBe(true);
-    expect(body).toContain('Ana,Martin,U15,U15 1 (F),Oui,"Oui, ""bien sûr""\nà samedi",2026-12-12T10:00:00.000Z\r\n');
-    expect(body).toContain("Eva,Roux,Seniors,Seniors 1 (M),Oui,'=1+1,2026-12-12T10:00:00.000Z\r\n");
-    expect(body).toContain("Ben,Durand,Sans catégorie,,Oui,,\r\n");
-    expect(body).toContain("Fay,Moreau,U9,,Non,,\r\n");
+    expect(body.startsWith("Prénom,Nom,Catégorie,Équipe,Titre,Joignable,Réponse,Date de réponse\r\n")).toBe(true);
+    expect(body).toContain('Ana,Martin,U15,U15 1 (F),Repas du club,Oui,"Oui, ""bien sûr""\nà samedi",2026-12-12T10:00:00.000Z\r\n');
+    expect(body).toContain("Eva,Roux,Seniors,Seniors 1 (M),Repas du club,Oui,'=1+1,2026-12-12T10:00:00.000Z\r\n");
+    expect(body).toContain("Ben,Durand,Sans catégorie,,Repas du club,Oui,,\r\n");
+    expect(body).toContain("Fay,Moreau,U9,,Repas du club,Non,,\r\n");
   });
 
   it("choix multiples : libellés séparés par « | »", async () => {
@@ -798,5 +798,89 @@ describe("équipes proposables", () => {
   it("sentinelles : ni e-mail, ni téléphone, ni numéro de licence, ni date de naissance", async () => {
     const text = await (await polls("/teams")).text();
     for (const sentinel of SENTINELS) expect(text).not.toContain(sentinel);
+  });
+});
+
+describe("titre du sondage", () => {
+  const rejected = async (over: Record<string, unknown>) => {
+    const res = await polls("", { method: "POST", body: draftBody(over) });
+    expect(res.status).toBe(400);
+    return res;
+  };
+
+  it("création sans titre, vide ou de 81 caractères : 400, rien d'écrit", async () => {
+    const { title: _title, ...withoutTitle } = draftBody();
+    const missing = await polls("", { method: "POST", body: withoutTitle });
+    expect(missing.status).toBe(400);
+    expect(JSON.stringify(await missing.json())).toContain("Donne un titre au sondage.");
+    await rejected({ title: "" });
+    await rejected({ title: "   " });
+    expect(JSON.stringify(await (await rejected({ title: "x".repeat(81) })).json())).toContain("Le titre fait 80 caractères au plus.");
+    expect(state.clubPolls).toHaveLength(0);
+  });
+
+  it("80 caractères passent ; les espaces autour sont retirés", async () => {
+    expect((await createPoll({ title: "x".repeat(80) })).title).toBe("x".repeat(80));
+    const trimmed = await createPoll({ title: "   Tournoi de Noël \t" });
+    expect(trimmed.title).toBe("Tournoi de Noël");
+    expect(state.clubPolls.at(-1)?.title).toBe("Tournoi de Noël");
+  });
+
+  it("un brouillon se modifie sans titre (facultatif) ; un titre fourni est validé et enregistré", async () => {
+    const poll = await createPoll();
+    const same = await json<PollDto>(await polls(`/${poll.id}`, { method: "PATCH", body: { question: "Autre ?" } }));
+    expect(same.title).toBe("Repas du club");
+    const renamed = await json<PollDto>(await polls(`/${poll.id}`, { method: "PATCH", body: { title: "  Nouveau titre " } }));
+    expect(renamed.title).toBe("Nouveau titre");
+    expect((await polls(`/${poll.id}`, { method: "PATCH", body: { title: "" } })).status).toBe(400);
+    expect((await polls(`/${poll.id}`, { method: "PATCH", body: { title: "x".repeat(81) } })).status).toBe(400);
+  });
+
+  it("envoi d'un brouillon sans titre : 400 POLL_TITLE_REQUIRED, il reste un brouillon", async () => {
+    const poll = await createPoll();
+    state.clubPolls.find((p) => p.id === poll.id)!.title = null;
+    const res = await polls(`/${poll.id}/send`, { method: "POST" });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error: { code: string; message: string } };
+    expect(body.error).toMatchObject({ code: "POLL_TITLE_REQUIRED", message: "Donne un titre au sondage avant de l'envoyer." });
+    expect(state.clubPolls.find((p) => p.id === poll.id)?.status).toBe("draft");
+    expect(notifyMock).not.toHaveBeenCalled();
+    // Une fois le titre donné, l'envoi passe.
+    await polls(`/${poll.id}`, { method: "PATCH", body: { title: "Repas" } });
+    expect((await polls(`/${poll.id}/send`, { method: "POST" })).status).toBe(200);
+  });
+
+  it("le titre est dans le sondage, la liste, les résultats et le CSV", async () => {
+    const sent = await sentPoll({ title: "Tournoi de Noël" });
+    expect(sent.title).toBe("Tournoi de Noël");
+    expect((await json<PollDto>(await polls(`/${sent.id}`))).title).toBe("Tournoi de Noël");
+    expect((await json<{ polls: PollDto[] }>(await polls(""))).polls[0]?.title).toBe("Tournoi de Noël");
+    expect((await json<PollResultsDto>(await polls(`/${sent.id}/results`))).title).toBe("Tournoi de Noël");
+    const csv = await (await polls(`/${sent.id}/export.csv`)).text();
+    expect(csv).toContain("Équipe,Titre,Joignable");
+    expect(csv).toContain(",Tournoi de Noël,Oui,");
+  });
+
+  it("un ancien sondage sans titre (null) reste lisible partout, cellule CSV vide", async () => {
+    const sent = await sentPoll();
+    state.clubPolls.find((p) => p.id === sent.id)!.title = null;
+    expect((await json<PollDto>(await polls(`/${sent.id}`))).title).toBeNull();
+    expect((await json<{ polls: PollDto[] }>(await polls(""))).polls[0]?.title).toBeNull();
+    expect((await json<PollResultsDto>(await polls(`/${sent.id}/results`))).title).toBeNull();
+    expect((await polls(`/${sent.id}/recipients`)).status).toBe(200);
+    const csv = await (await polls(`/${sent.id}/export.csv`)).text();
+    expect(csv).toContain("Ana,Martin,U15,U15 1 (F),,Oui,");
+    // Il se clôt et se relance comme avant.
+    expect((await polls(`/${sent.id}/close`, { method: "POST" })).status).toBe(200);
+  });
+
+  it("sentinelle : ni la question ni le titre ne sont dans une notification", async () => {
+    const sent = await sentPoll({ title: "TITRE-SENTINELLE", question: "QUESTION-SENTINELLE ?" });
+    answer(sent.id, ANA, { option_ids: [] });
+    await polls(`/${sent.id}/remind`, { method: "POST", body: {} });
+    expect(notifyMock).toHaveBeenCalled();
+    const sent_ = JSON.stringify(notifyMock.mock.calls);
+    expect(sent_).not.toContain("TITRE-SENTINELLE");
+    expect(sent_).not.toContain("QUESTION-SENTINELLE");
   });
 });

@@ -95,6 +95,7 @@ export async function createTeamPoll(ctx: PollCore, caller: TeamPollCaller, dto:
     .insert({
       club_id: ctx.clubId,
       scope: "team",
+      title: dto.title,
       question: dto.question,
       details: dto.details || null,
       answer_type: dto.answerType,
@@ -169,6 +170,7 @@ export async function listTeamPolls(ctx: PollCore, caller: TeamPollCaller, now: 
     end: endOf(r),
     dto: {
       id: r.id,
+      title: r.title ?? null,
       question: r.question,
       answerType: r.answer_type,
       status: r.status as "sent" | "closed",

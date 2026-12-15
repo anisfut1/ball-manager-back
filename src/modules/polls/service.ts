@@ -54,6 +54,8 @@ export type PollRow = {
   id: string;
   club_id: string;
   scope: "club" | "team";
+  /** `null` : sondage créé avant l'introduction du titre. */
+  title: string | null;
   question: string;
   details: string | null;
   answer_type: "single" | "multiple" | "text";
@@ -253,6 +255,7 @@ export function toDto(row: PollRow, options: readonly OptionRow[], now: Date): P
   return {
     id: row.id,
     scope: row.scope,
+    title: row.title ?? null,
     question: row.question,
     details: row.details,
     answerType: row.answer_type,
@@ -372,6 +375,7 @@ export async function createDraft(ctx: PollCtx, dto: CreatePollDto, now: Date = 
     .insert({
       club_id: ctx.clubId,
       scope: "club",
+      title: dto.title,
       question: dto.question,
       details: dto.details || null,
       answer_type: dto.answerType,
@@ -405,6 +409,7 @@ export async function updateDraft(ctx: PollCtx, pollId: string, dto: UpdatePollD
   const answerType = dto.answerType ?? row.answer_type;
   const labels = checkedOptions(answerType, dto.options ?? (dto.answerType && dto.answerType !== row.answer_type ? [] : current.map((o) => o.label)));
   const patch: Database["public"]["Tables"]["club_polls"]["Update"] = { answer_type: answerType, updated_at: now.toISOString() };
+  if (dto.title !== undefined) patch.title = dto.title;
   if (dto.question !== undefined) patch.question = dto.question;
   if (dto.details !== undefined) patch.details = dto.details || null;
   if (dto.resultsVisibility !== undefined) patch.results_visibility = dto.resultsVisibility;
@@ -515,6 +520,8 @@ export async function freezeAndNotify(ctx: PollCore, row: Pick<PollRow, "id">, p
 export async function sendPoll(ctx: PollCtx, pollId: string, now: Date = new Date()): Promise<PollDto> {
   const row = await loadPoll(ctx, pollId);
   if (row.status !== "draft") throw conflict("Ce sondage est déjà envoyé.", "POLL_ALREADY_SENT");
+  // Un brouillon d'avant l'introduction du titre n'en a pas : il en faut un avant l'envoi.
+  if (!row.title?.trim()) throw badRequest("Donne un titre au sondage avant de l'envoyer.", "POLL_TITLE_REQUIRED");
   if (Date.parse(row.closes_at) <= now.getTime()) throw conflict("La date de fin est passée : modifie-la avant d'envoyer.", "POLL_CLOSES_AT_PAST");
 
   const teams = await loadTeams(ctx.db, ctx.clubId);
@@ -634,6 +641,7 @@ export async function pollResults(ctx: PollCore, pollId: string, filter: { categ
 
   return {
     pollId: row.id,
+    title: row.title ?? null,
     answerType: row.answer_type,
     status: row.status,
     open: isOpen(row, now),
@@ -734,13 +742,13 @@ function toRecipientDto(entry: Entry, options: readonly OptionRow[]): PollRecipi
 
 const byName = (a: Entry, b: Entry): number => a.lastName.localeCompare(b.lastName, "fr") || a.firstName.localeCompare(b.firstName, "fr") || a.recipient.licencie_id.localeCompare(b.recipient.licencie_id);
 
-async function filteredEntries(ctx: PollCore, pollId: string, filter: RecipientFilter): Promise<{ entries: Entry[]; options: OptionRow[] }> {
+async function filteredEntries(ctx: PollCore, pollId: string, filter: RecipientFilter): Promise<{ row: PollRow; entries: Entry[]; options: OptionRow[] }> {
   const row = await loadPoll(ctx, pollId);
   if (row.status === "draft") throw conflict("Ce sondage n'est pas encore envoyé.", "POLL_NOT_SENT");
   const options = row.answer_type === "text" ? [] : await loadOptions(ctx, row.id);
   const all = await loadEntries(ctx, row.id);
   const entries = applyFilter(all, await checkFilterCategories(ctx, all, filter.categories), filter.status, filter.q, options);
-  return { entries: entries.sort(byName), options };
+  return { row, entries: entries.sort(byName), options };
 }
 
 /** Destinataires d'un sondage envoyé, paginés (curseur opaque). Jamais de coordonnées ni de numéro de licence. */
@@ -755,7 +763,7 @@ export async function pollRecipients(ctx: PollCore, pollId: string, filter: Reci
 
 // ─── Export CSV ──────────────────────────────────────────────────────────────
 
-const CSV_HEADER = ["Prénom", "Nom", "Catégorie", "Équipe", "Joignable", "Réponse", "Date de réponse"];
+const CSV_HEADER = ["Prénom", "Nom", "Catégorie", "Équipe", "Titre", "Joignable", "Réponse", "Date de réponse"];
 
 /** RFC 4180 ; une cellule qui commence par `= + - @` reçoit une apostrophe (pas de formule à l'ouverture dans un tableur). */
 export function csvCell(value: string): string {
@@ -765,11 +773,11 @@ export function csvCell(value: string): string {
 
 /** Mêmes colonnes que la liste des destinataires, tous les destinataires qui correspondent au filtre. BOM UTF-8 en tête, fins de ligne CRLF. */
 export async function exportCsv(ctx: PollCtx, pollId: string, filter: RecipientFilter = {}): Promise<string> {
-  const { entries, options } = await filteredEntries(ctx, pollId, filter);
+  const { row, entries, options } = await filteredEntries(ctx, pollId, filter);
   const lines = [CSV_HEADER, ...entries.map((e) => {
     const dto = toRecipientDto(e, options);
     const answer = dto.response ? (dto.response.text ?? dto.response.optionLabels.join(" | ")) : "";
-    return [dto.firstName, dto.lastName, dto.category ?? NO_CATEGORY_LABEL, dto.team?.name ?? "", dto.reachable ? "Oui" : "Non", answer, dto.answeredAt ?? ""];
+    return [dto.firstName, dto.lastName, dto.category ?? NO_CATEGORY_LABEL, dto.team?.name ?? "", row.title ?? "", dto.reachable ? "Oui" : "Non", answer, dto.answeredAt ?? ""];
   })];
   return `\uFEFF${lines.map((line) => line.map(csvCell).join(",")).join("\r\n")}\r\n`;
 }
