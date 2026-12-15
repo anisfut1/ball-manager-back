@@ -914,6 +914,7 @@ export interface Database {
           audience_categories: string[];
           audience_no_category: boolean;
           audience_team_ids: string[];
+          audience_groups: ("staff" | "coaches")[];
           status: "draft" | "sent" | "closed";
           results_visibility: "staff" | "respondents";
           auto_remind: boolean;
@@ -939,6 +940,7 @@ export interface Database {
           audience_categories?: string[];
           audience_no_category?: boolean;
           audience_team_ids?: string[];
+          audience_groups?: ("staff" | "coaches")[];
           status?: "draft" | "sent" | "closed";
           results_visibility?: "staff" | "respondents";
           auto_remind?: boolean;

@@ -63,6 +63,8 @@ export type PollRow = {
   audience_categories: string[];
   audience_no_category: boolean;
   audience_team_ids: string[];
+  /** Groupes cochés avec les catégories (`categories` seulement) ; absent des lignes écrites avant la migration. */
+  audience_groups?: PollAudienceGroup[];
   status: "draft" | "sent" | "closed";
   results_visibility: "staff" | "respondents";
   auto_remind: boolean;
@@ -75,6 +77,7 @@ export type PollRow = {
   /** Fiche qui signe le sondage (sondage d'équipe : jamais notifiée de son propre sondage). */
   created_by_licencie_id: string | null;
 };
+type PollAudienceGroup = "staff" | "coaches";
 type RecipientRow = { poll_id: string; licencie_id: string; category: string | null; team_id: string | null; reachable: boolean };
 type ResponseRow = { poll_id: string; licencie_id: string; option_ids: string[] | null; text_answer: string | null; answered_at: string };
 type OptionRow = { id: string; poll_id: string; position: number; label: string };
@@ -85,6 +88,7 @@ interface Audience {
   categories: string[];
   noCategory: boolean;
   teamIds: string[];
+  groups: PollAudienceGroup[];
 }
 
 export interface Person {
@@ -93,7 +97,12 @@ export interface Person {
   lastName: string;
   teamId: string | null;
   category: string | null;
+  /** Ancienne définition, réservée à l'audience historique `staff` : admin, coordinateur ou coach. */
   staff: boolean;
+  /** Groupe « Staff » : admin ou coordinateur, sans les coachs. */
+  isStaff: boolean;
+  /** Groupe « Coachs » : coach qui coache au moins une équipe. */
+  isCoach: boolean;
   /** Équipes coachées (lien personnel) : vide si la fiche n'est pas coach. Même règle que `coachesTeam`. */
   coachedTeamIds: string[];
 }
@@ -130,15 +139,20 @@ export async function loadPeople(db: DbClient, clubId: string, teams: Map<string
         .range(from, to),
     "Licenciés",
   );
-  return rows.map((l) => ({
-    id: l.id,
-    firstName: l.first_name,
-    lastName: l.last_name,
-    teamId: l.team_id ?? null,
-    category: pollCategoryOf({ teamCategory: l.team_id ? (teams.get(l.team_id)?.category ?? null) : null, categoryLabel: l.category_label }),
-    staff: l.public_admin === true || l.public_coordinator === true || l.public_coach === true,
-    coachedTeamIds: l.public_coach === true ? (l.coached_team_ids ?? []) : [],
-  }));
+  return rows.map((l) => {
+    const coachedTeamIds = l.public_coach === true ? (l.coached_team_ids ?? []) : [];
+    return {
+      id: l.id,
+      firstName: l.first_name,
+      lastName: l.last_name,
+      teamId: l.team_id ?? null,
+      category: pollCategoryOf({ teamCategory: l.team_id ? (teams.get(l.team_id)?.category ?? null) : null, categoryLabel: l.category_label }),
+      staff: l.public_admin === true || l.public_coordinator === true || l.public_coach === true,
+      isStaff: l.public_admin === true || l.public_coordinator === true,
+      isCoach: coachedTeamIds.length > 0,
+      coachedTeamIds,
+    };
+  });
 }
 
 export async function reachableSet(db: DbClient, clubId: string): Promise<Set<string>> {
@@ -156,7 +170,13 @@ export function categoriesOf(people: readonly Person[]): { category: string | nu
 
 export async function listCategories(ctx: PollCore) {
   const people = await loadPeople(ctx.db, ctx.clubId, await loadTeams(ctx.db, ctx.clubId));
-  return { categories: categoriesOf(people) };
+  return {
+    categories: categoriesOf(people),
+    groups: [
+      { group: "staff" as const, label: "Staff", count: people.filter((p) => p.isStaff).length },
+      { group: "coaches" as const, label: "Coachs", count: people.filter((p) => p.isCoach).length },
+    ],
+  };
 }
 
 /** Équipes proposables dans un sondage : actives, avec au moins un licencié actif (une équipe vide ne touche personne). Requêtes en nombre fixe. */
@@ -198,19 +218,21 @@ function checkedCategories(values: readonly (string | null)[], available: readon
 function validateAudience(raw: PollAudienceDto, people: readonly Person[], teams: Map<string, unknown>): Audience {
   const categories = raw.categories ?? [];
   const teamIds = [...new Set(raw.teamIds ?? [])];
+  const groups = raw.groups ?? [];
+  if (groups.length > 0 && raw.type !== "categories") throw badRequest("Les groupes Staff et Coachs ne s'ajoutent qu'à une audience par catégories.", "AUDIENCE_INVALID");
   if (raw.type === "all" || raw.type === "staff") {
     if (categories.length > 0 || teamIds.length > 0) throw badRequest("Cette audience n'accepte ni catégorie ni équipe.", "AUDIENCE_INVALID");
-    return { type: raw.type, categories: [], noCategory: false, teamIds: [] };
+    return { type: raw.type, categories: [], noCategory: false, teamIds: [], groups: [] };
   }
   if (raw.type === "categories") {
     if (teamIds.length > 0) throw badRequest("Une audience par catégories n'accepte pas d'équipe.", "AUDIENCE_INVALID");
-    if (categories.length === 0) throw badRequest("Choisis au moins une catégorie.", "AUDIENCE_EMPTY");
-    return { type: "categories", ...checkedCategories(categories, categoriesOf(people)), teamIds: [] };
+    if (categories.length === 0 && groups.length === 0) throw badRequest("Choisis au moins une catégorie ou un groupe.", "AUDIENCE_EMPTY");
+    return { type: "categories", ...checkedCategories(categories, categoriesOf(people)), teamIds: [], groups: [...new Set(groups)] };
   }
   if (categories.length > 0) throw badRequest("Une audience par équipes n'accepte pas de catégorie.", "AUDIENCE_INVALID");
   if (teamIds.length === 0) throw badRequest("Choisis au moins une équipe.", "AUDIENCE_EMPTY");
   if (teamIds.some((id) => !teams.has(id))) throw badRequest("Équipe inconnue pour ce club.", "UNKNOWN_TEAM");
-  return { type: "teams", categories: [], noCategory: false, teamIds };
+  return { type: "teams", categories: [], noCategory: false, teamIds, groups: [] };
 }
 
 /**
@@ -222,6 +244,17 @@ export function teamMembers(people: readonly Person[], teamIds: readonly string[
   return people.filter((p) => p.teamId !== null && teamIds.includes(p.teamId));
 }
 
+/**
+ * Audience `categories` : UNION des personnes dont la catégorie d'âge est choisie (« Sans catégorie » compris),
+ * des admins et coordinateurs si le groupe `staff` est coché, des coachs si `coaches` l'est.
+ * Une seule passe sur `people` : chacun n'apparaît qu'une fois, dans l'ordre d'origine.
+ */
+export function categoriesAudience(people: readonly Person[], audience: Pick<Audience, "categories" | "noCategory" | "groups">): Person[] {
+  const staff = audience.groups.includes("staff");
+  const coaches = audience.groups.includes("coaches");
+  return people.filter((p) => (p.category === null ? audience.noCategory : audience.categories.includes(p.category)) || (staff && p.isStaff) || (coaches && p.isCoach));
+}
+
 export function audiencePeople(people: readonly Person[], audience: Audience): Person[] {
   switch (audience.type) {
     case "all":
@@ -229,14 +262,14 @@ export function audiencePeople(people: readonly Person[], audience: Audience): P
     case "staff":
       return people.filter((p) => p.staff);
     case "categories":
-      return people.filter((p) => (p.category === null ? audience.noCategory : audience.categories.includes(p.category)));
+      return categoriesAudience(people, audience);
     case "teams":
       return teamMembers(people, audience.teamIds);
   }
 }
 
 function audienceOfRow(row: PollRow): Audience {
-  return { type: row.audience_type, categories: row.audience_categories, noCategory: row.audience_no_category, teamIds: row.audience_team_ids };
+  return { type: row.audience_type, categories: row.audience_categories, noCategory: row.audience_no_category, teamIds: row.audience_team_ids, groups: row.audience_groups ?? [] };
 }
 
 /** Combien de personnes seraient visées, et combien peuvent voir le sondage. N'écrit rien. */
@@ -260,7 +293,7 @@ export function toDto(row: PollRow, options: readonly OptionRow[], now: Date): P
     details: row.details,
     answerType: row.answer_type,
     options: options.filter((o) => o.poll_id === row.id).sort((a, b) => a.position - b.position).map((o) => ({ id: o.id, position: o.position, label: o.label })),
-    audience: { type: row.audience_type, categories: [...row.audience_categories, ...(row.audience_no_category ? [null] : [])], teamIds: row.audience_team_ids },
+    audience: { type: row.audience_type, categories: [...row.audience_categories, ...(row.audience_no_category ? [null] : [])], teamIds: row.audience_team_ids, groups: row.audience_groups ?? [] },
     status: row.status,
     resultsVisibility: row.results_visibility,
     autoRemind: row.auto_remind,
@@ -383,6 +416,7 @@ export async function createDraft(ctx: PollCtx, dto: CreatePollDto, now: Date = 
       audience_categories: audience.categories,
       audience_no_category: audience.noCategory,
       audience_team_ids: audience.teamIds,
+      audience_groups: audience.groups,
       closes_at: closesAt,
       results_visibility: dto.resultsVisibility ?? "staff",
       auto_remind: dto.autoRemind ?? true,
@@ -418,7 +452,7 @@ export async function updateDraft(ctx: PollCtx, pollId: string, dto: UpdatePollD
   if (dto.audience !== undefined) {
     const teams = await loadTeams(ctx.db, ctx.clubId);
     const audience = validateAudience(dto.audience, await loadPeople(ctx.db, ctx.clubId, teams), teams);
-    Object.assign(patch, { audience_type: audience.type, audience_categories: audience.categories, audience_no_category: audience.noCategory, audience_team_ids: audience.teamIds });
+    Object.assign(patch, { audience_type: audience.type, audience_categories: audience.categories, audience_no_category: audience.noCategory, audience_team_ids: audience.teamIds, audience_groups: audience.groups });
   }
 
   const { data: updated, error } = await ctx.db.from("club_polls").update(patch).eq("id", row.id).eq("club_id", ctx.clubId).eq("status", "draft").select("id");
