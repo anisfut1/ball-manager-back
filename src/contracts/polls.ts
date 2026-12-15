@@ -6,7 +6,12 @@ import { ReminderHistoryEntryDtoSchema, ReminderMessageSchema, ReminderStatusDto
 export const PollAnswerTypeSchema = z.enum(["single", "multiple", "text"]).openapi("PollAnswerType");
 export const PollStatusSchema = z.enum(["draft", "sent", "closed"]).openapi("PollStatus");
 export const PollResultsVisibilitySchema = z.enum(["staff", "respondents"]).openapi("PollResultsVisibility");
-export const PollAudienceTypeSchema = z.enum(["all", "categories", "teams", "staff"]).openapi("PollAudienceType");
+export const PollAudienceTypeSchema = z
+  .enum(["all", "categories", "teams", "staff"])
+  .openapi("PollAudienceType", { description: "`staff` est obsolète (admins, coordinateurs et coachs) : accepté pour les brouillons existants, à remplacer par `categories` + `groups`." });
+
+/** Groupe de personnes coché avec les catégories : `staff` = admins et coordinateurs (sans les coachs), `coaches` = licenciés qui coachent au moins une équipe. */
+export const PollAudienceGroupSchema = z.enum(["staff", "coaches"]).openapi("PollAudienceGroup");
 
 /**
  * Audience d'un sondage. `categories` : valeurs de `GET …/polls/categories`,
@@ -17,6 +22,8 @@ export const PollAudienceDtoSchema = z
     type: PollAudienceTypeSchema,
     categories: z.array(z.string().trim().min(1).max(40).nullable()).max(30).optional(),
     teamIds: z.array(z.string().uuid()).max(100).optional(),
+    /** Groupes ajoutés aux catégories (union, sans doublon) ; uniquement avec `type: "categories"`. Facultatif. */
+    groups: z.array(PollAudienceGroupSchema).max(2).refine((g) => new Set(g).size === g.length, "Chaque groupe ne peut être choisi qu'une fois.").optional(),
   })
   .strict()
   .openapi("PollAudienceDto");
@@ -65,7 +72,8 @@ export const PollTeamOptionDtoSchema = z
   .openapi("PollTeamOptionDto");
 export const PollTeamOptionListDtoSchema = z.object({ teams: z.array(PollTeamOptionDtoSchema) }).openapi("PollTeamOptionListDto");
 export type PollTeamOptionListDto = z.infer<typeof PollTeamOptionListDtoSchema>;
-export const PollCategoryListDtoSchema = z.object({ categories: z.array(PollCategoryDtoSchema) }).openapi("PollCategoryListDto");
+export const PollGroupDtoSchema = z.object({ group: PollAudienceGroupSchema, label: z.string(), count: z.number().int().openapi({ description: "Licenciés actifs du groupe" }) }).openapi("PollGroupDto");
+export const PollCategoryListDtoSchema = z.object({ categories: z.array(PollCategoryDtoSchema), groups: z.array(PollGroupDtoSchema).openapi({ description: "Toujours Staff puis Coachs, même à 0" }) }).openapi("PollCategoryListDto");
 
 export const PollOptionDtoSchema = z.object({ id: z.string().uuid(), position: z.number().int(), label: z.string() }).openapi("PollOptionDto");
 
@@ -82,7 +90,7 @@ export const PollDtoSchema = z
     details: z.string().nullable(),
     answerType: PollAnswerTypeSchema,
     options: z.array(PollOptionDtoSchema),
-    audience: z.object({ type: PollAudienceTypeSchema, categories: z.array(z.string().nullable()), teamIds: z.array(z.string().uuid()) }),
+    audience: z.object({ type: PollAudienceTypeSchema, categories: z.array(z.string().nullable()), teamIds: z.array(z.string().uuid()), groups: z.array(PollAudienceGroupSchema) }),
     status: PollStatusSchema,
     resultsVisibility: PollResultsVisibilitySchema,
     autoRemind: z.boolean(),

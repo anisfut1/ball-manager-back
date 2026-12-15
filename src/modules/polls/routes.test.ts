@@ -1070,3 +1070,129 @@ describe("réouverture d'un sondage clos", () => {
     expect(texts).not.toMatch(/SENTINELLE/);
   });
 });
+
+describe("groupes d'audience Staff et Coachs", () => {
+  // Ana : coach (équipe U15). Ben : admin. Cléo : coach (équipe U11) et dans la catégorie U11.
+  // Eva : coordinatrice ET coach (Seniors). Fay : `public_coach` sans équipe coachée. Dan : U11 simple joueur.
+  beforeEach(() => {
+    const set = (id: string, patch: Record<string, unknown>) => Object.assign(state.licencies.find((l) => l.id === id)!, patch);
+    set(ANA, { public_coach: true, coached_team_ids: [T15] });
+    set(BEN, { public_admin: true });
+    set(CLEO, { public_coach: true, coached_team_ids: [T11] });
+    set(EVA, { public_coordinator: true, public_coach: true, coached_team_ids: [TSE] });
+    set(FAY, { public_coach: true, coached_team_ids: [] });
+  });
+  const preview = async (audience: Record<string, unknown>) => json<{ targeted: number }>(await polls("/audience-preview", { method: "POST", body: { audience } }));
+  const targetedIds = async (audience: Record<string, unknown>) => {
+    const poll = await sentPoll({ audience });
+    return state.clubPollRecipients.filter((r) => r.poll_id === poll.id).map((r) => r.licencie_id as string);
+  };
+
+  describe("validation", () => {
+    const bad = async (audience: Record<string, unknown>) => {
+      const res = await polls("", { method: "POST", body: draftBody({ audience }) });
+      expect(res.status).toBe(400);
+      return errorCode(res);
+    };
+    it("groups refusé avec all, teams et staff", async () => {
+      expect(await bad({ type: "all", groups: ["coaches"] })).toBe("AUDIENCE_INVALID");
+      expect(await bad({ type: "teams", teamIds: [T11], groups: ["staff"] })).toBe("AUDIENCE_INVALID");
+      expect(await bad({ type: "staff", groups: ["staff"] })).toBe("AUDIENCE_INVALID");
+      expect((await polls("/audience-preview", { method: "POST", body: { audience: { type: "all", groups: ["staff"] } } })).status).toBe(400);
+    });
+    it("categories sans catégorie ni groupe : AUDIENCE_EMPTY, avec le message attendu", async () => {
+      expect(await bad({ type: "categories" })).toBe("AUDIENCE_EMPTY");
+      expect(await bad({ type: "categories", categories: [], groups: [] })).toBe("AUDIENCE_EMPTY");
+      const res = await polls("", { method: "POST", body: draftBody({ audience: { type: "categories", groups: [] } }) });
+      expect((await json<{ error: { message: string } }>(res)).error.message).toBe("Choisis au moins une catégorie ou un groupe.");
+    });
+    it("groupe inconnu et doublon (refusé, pas dédoublonné) : 400", async () => {
+      await bad({ type: "categories", groups: ["admins"] });
+      await bad({ type: "categories", groups: ["staff", "staff"] });
+      await bad({ type: "categories", groups: ["staff", "coaches", "staff"] });
+    });
+    it("un groupe seul suffit ; l'ancien type staff reste accepté", async () => {
+      expect((await polls("", { method: "POST", body: draftBody({ audience: { type: "categories", groups: ["coaches"] } }) })).status).toBe(201);
+      expect((await polls("", { method: "POST", body: draftBody({ audience: { type: "staff" } }) })).status).toBe(201);
+    });
+  });
+
+  describe("calcul", () => {
+    it("Coachs seuls : les licenciés qui coachent une équipe (pas Fay)", async () => {
+      expect([...(await targetedIds({ type: "categories", groups: ["coaches"] }))].sort()).toEqual([ANA, CLEO, EVA].sort());
+    });
+    it("Staff seul : admins et coordinateurs, sans coach", async () => {
+      expect([...(await targetedIds({ type: "categories", groups: ["staff"] }))].sort()).toEqual([BEN, EVA].sort());
+      expect((await targetedIds({ type: "categories", groups: ["staff"] })).includes(ANA)).toBe(false);
+    });
+    it("Coachs + U11 : Cléo, coach et U11, n'est comptée qu'une fois", async () => {
+      const ids = await targetedIds({ type: "categories", categories: ["U11"], groups: ["coaches"] });
+      expect([...ids].sort()).toEqual([ANA, CLEO, DAN, EVA].sort());
+      expect(new Set(ids).size).toBe(ids.length);
+    });
+    it("Staff + Coachs : Eva (coordinatrice et coach) une seule fois ; Fay absente", async () => {
+      const ids = await targetedIds({ type: "categories", groups: ["staff", "coaches"] });
+      expect(ids.filter((i) => i === EVA)).toHaveLength(1);
+      expect([...ids].sort()).toEqual([ANA, BEN, CLEO, EVA].sort());
+    });
+    it("`public_coach` sans équipe coachée : hors du groupe Coachs", async () => {
+      expect((await targetedIds({ type: "categories", groups: ["coaches"] })).includes(FAY)).toBe(false);
+    });
+    it("catégories seules et « Sans catégorie » : règle inchangée, groupes à part", async () => {
+      expect((await preview({ type: "categories", categories: [null] })).targeted).toBe(1);
+      expect((await preview({ type: "categories", categories: [null], groups: ["staff"] })).targeted).toBe(2);
+    });
+    it("la catégorie figée du destinataire reste sa catégorie d'âge", async () => {
+      const poll = await sentPoll({ audience: { type: "categories", groups: ["coaches"] } });
+      const rec = state.clubPollRecipients.filter((r) => r.poll_id === poll.id);
+      expect(rec.find((r) => r.licencie_id === ANA)!.category).toBe("U15");
+      expect(rec.find((r) => r.licencie_id === CLEO)!.category).toBe("U11");
+    });
+    it("l'ancien type staff vise toujours admins, coordinateurs ET coachs (Fay comprise)", async () => {
+      expect([...(await targetedIds({ type: "staff" }))].sort()).toEqual([ANA, BEN, CLEO, EVA, FAY].sort());
+    });
+  });
+
+  describe("lecture", () => {
+    it("PollDto.audience.groups présent, trié comme envoyé, vide pour un ancien sondage ou sans groups", async () => {
+      const withGroups = await createPoll({ audience: { type: "categories", categories: ["U11"], groups: ["coaches", "staff"] } });
+      expect(withGroups.audience).toEqual({ type: "categories", categories: ["U11"], teamIds: [], groups: ["coaches", "staff"] });
+      const legacy = await createPoll({ audience: { type: "categories", categories: ["U11"] } });
+      expect(legacy.audience.groups).toEqual([]);
+      // Ligne écrite avant la migration : la colonne n'existe pas.
+      delete (state.clubPolls.find((r) => r.id === legacy.id) as Record<string, unknown>).audience_groups;
+      expect((await json<PollDto>(await polls(`/${legacy.id}`))).audience.groups).toEqual([]);
+      expect((await createPoll({ audience: { type: "all" } })).audience.groups).toEqual([]);
+    });
+    it("PATCH : passer à un autre type vide les groupes", async () => {
+      const poll = await createPoll({ audience: { type: "categories", groups: ["staff"] } });
+      const patched = await json<PollDto>(await polls(`/${poll.id}`, { method: "PATCH", body: { audience: { type: "all" } } }));
+      expect(patched.audience.groups).toEqual([]);
+      const back = await json<PollDto>(await polls(`/${poll.id}`, { method: "PATCH", body: { audience: { type: "categories", groups: ["coaches"] } } }));
+      expect(back.audience.groups).toEqual(["coaches"]);
+    });
+    it("categories renvoie toujours les deux groupes avec leurs effectifs", async () => {
+      const res = await json<{ groups: unknown }>(await polls("/categories"));
+      expect(res.groups).toEqual([
+        { group: "staff", label: "Staff", count: 2 },
+        { group: "coaches", label: "Coachs", count: 3 },
+      ]);
+      state.licencies.forEach((l) => Object.assign(l, { public_admin: false, public_coordinator: false, public_coach: false }));
+      expect((await json<{ groups: unknown }>(await polls("/categories"))).groups).toEqual([
+        { group: "staff", label: "Staff", count: 0 },
+        { group: "coaches", label: "Coachs", count: 0 },
+      ]);
+    });
+    it("audience-preview : compteurs dédoublonnés", async () => {
+      expect((await preview({ type: "categories", categories: ["U11"], groups: ["coaches"] })).targeted).toBe(4);
+      expect((await preview({ type: "categories", groups: ["staff", "coaches"] })).targeted).toBe(4);
+      expect((await preview({ type: "categories", groups: ["coaches"] })).targeted).toBe(3);
+    });
+  });
+
+  it("compatibilité : une création sans `groups` (corps du web actuel) fonctionne comme avant", async () => {
+    const poll = await createPoll({ audience: { type: "categories", categories: ["U11", null] } });
+    expect(poll.audience).toMatchObject({ type: "categories", categories: ["U11", null] });
+    expect((await preview({ type: "categories", categories: ["U11"] })).targeted).toBe(2);
+  });
+});

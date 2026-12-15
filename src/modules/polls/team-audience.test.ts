@@ -9,7 +9,7 @@ const A = "11111111-1111-4111-8111-00000000000a";
 const B = "11111111-1111-4111-8111-00000000000b";
 const C = "11111111-1111-4111-8111-00000000000c";
 
-const person = (id: string, teamId: string | null, coachedTeamIds: string[] = []): Person => ({ id, firstName: id, lastName: "X", teamId, category: null, staff: coachedTeamIds.length > 0, coachedTeamIds });
+const person = (id: string, teamId: string | null, coachedTeamIds: string[] = []): Person => ({ id, firstName: id, lastName: "X", teamId, category: null, staff: coachedTeamIds.length > 0, isStaff: false, isCoach: coachedTeamIds.length > 0, coachedTeamIds });
 const ids = (people: readonly Person[]) => people.map((p) => p.id);
 
 describe("teamPollAudience", () => {
