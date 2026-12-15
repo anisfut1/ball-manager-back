@@ -1,7 +1,7 @@
 # Inventaire des routes de l'API
 
 > Fichier **généré** par `npm run docs:routes` (ops/docs/generate-routes-doc.ts) — ne pas modifier à la main.
-> 253 routes montées dans le code, 245 décrites dans le contrat OpenAPI (`/openapi.json`, `/docs`).
+> 255 routes montées dans le code, 247 décrites dans le contrat OpenAPI (`/openapi.json`, `/docs`).
 
 Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits vérifiés par club ; **Public** = sans compte ; **Public (lien perso si action)** = lecture libre, écriture avec le jeton du lien personnel ; **Secret cron** = `CRON_SECRET`.
 
@@ -153,6 +153,7 @@ Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits v
 | GET | `/v1/clubs/:clubId/polls/:pollId/export.csv` | Compte connecté | CSV (UTF-8 avec BOM) des destinataires et de leurs réponses |
 | GET | `/v1/clubs/:clubId/polls/:pollId/recipients` | Compte connecté | Destinataires, paginés |
 | POST | `/v1/clubs/:clubId/polls/:pollId/remind` | Compte connecté | Joignables sans réponse relancés ; historique à jour |
+| POST | `/v1/clubs/:clubId/polls/:pollId/reopen` | Compte connecté | Sondage rouvert (`open: true`) |
 | GET | `/v1/clubs/:clubId/polls/:pollId/results` | Compte connecté | Résultats |
 | POST | `/v1/clubs/:clubId/polls/:pollId/send` | Compte connecté | Sondage envoyé, destinataires figés |
 | POST | `/v1/clubs/:clubId/polls/audience-preview` | Compte connecté | Effectifs de l'audience |
@@ -470,6 +471,7 @@ Accès : **Compte connecté** = JWT Supabase (`Authorization: Bearer`), droits v
 | POST | `/v1/public/clubs/:clubSlug/team-polls/:pollId/delete` | Public (lien perso si action) | Sondage supprimé définitivement |
 | POST | `/v1/public/clubs/:clubSlug/team-polls/:pollId/recipients` | Public (lien perso si action) | Destinataires, paginés (même contrat que l'admin ; ni e-mail, ni téléphone, ni licence) |
 | POST | `/v1/public/clubs/:clubSlug/team-polls/:pollId/remind` | Public (lien perso si action) | Joignables sans réponse relancés ; historique à jour (même contrat que l'admin) |
+| POST | `/v1/public/clubs/:clubSlug/team-polls/:pollId/reopen` | Public (lien perso si action) | Sondage rouvert (`open: true`) |
 | POST | `/v1/public/clubs/:clubSlug/team-polls/:pollId/results` | Public (lien perso si action) | Résultats (même contrat que l'admin) |
 | POST | `/v1/public/clubs/:clubSlug/team-polls/list` | Public (lien perso si action) | Sondages d'équipe gérés : ouverts d'abord, puis clos depuis moins de 30 jours |
 

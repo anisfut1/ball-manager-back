@@ -60,7 +60,7 @@ function lic(id: string, firstName: string, extra: Record<string, unknown> = {})
 
 const call = (path: string, body: unknown, headers: Record<string, string> = {}, clubSlug = "club-a") =>
   app.request(`/v1/public/clubs/${clubSlug}/team-polls${path}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
-const input = (who: string, extra: Record<string, unknown> = {}) => ({ tokens: [tokenOf(who)], teamIds: [U15F], question: "Qui vient au tournoi ?", answerType: "single", options: ["Oui", "Non"], closesAt: inDays(5), ...extra });
+const input = (who: string, extra: Record<string, unknown> = {}) => ({ tokens: [tokenOf(who)], teamIds: [U15F], title: "Tournoi de Noël", question: "Qui vient au tournoi ?", answerType: "single", options: ["Oui", "Non"], closesAt: inDays(5), ...extra });
 const create = (who: string, extra: Record<string, unknown> = {}) => call("", input(who, extra));
 
 beforeEach(() => {
@@ -150,6 +150,17 @@ describe("DELETE /v1/clubs/:clubId/polls/:pollId", () => {
     expect((await admin(poll.id)).status).toBe(204);
     expect(state.clubPolls).toEqual([]);
     expect(state.clubPollRecipients).toEqual([]);
+  });
+
+  it("annule aussi les notifications de réouverture en attente (une clé par réouverture), pas celles d'un autre sondage", async () => {
+    insertPoll(P_SENT, "sent");
+    insertPoll(P_OTHER, "sent");
+    for (const key of [`poll:${P_SENT}:reopen:1000`, `poll:${P_SENT}:reopen:2000`, `poll:${P_OTHER}:reopen:1000`]) {
+      outbox(key);
+      state.notificationOutbox.find((r) => r.dedupe_key === key)!.kind = "POLL_REOPENED";
+    }
+    expect((await admin(P_SENT)).status).toBe(204);
+    expect([statusOf(`poll:${P_SENT}:reopen:1000`), statusOf(`poll:${P_SENT}:reopen:2000`), statusOf(`poll:${P_OTHER}:reopen:1000`)]).toEqual(["expired", "expired", "pending"]);
   });
 
   it("options, destinataires, réponses et relances disparaissent ; un autre sondage reste intact", async () => {

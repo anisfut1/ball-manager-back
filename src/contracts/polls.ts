@@ -22,8 +22,12 @@ export const PollAudienceDtoSchema = z
   .openapi("PollAudienceDto");
 export type PollAudienceDto = z.infer<typeof PollAudienceDtoSchema>;
 
+/** Titre court d'un sondage (« Tournoi de Noël »), en plus de sa question. Obligatoire pour tout nouveau sondage. */
+export const PollTitleSchema = z.string({ error: "Donne un titre au sondage." }).trim().min(1, "Donne un titre au sondage.").max(80, "Le titre fait 80 caractères au plus.");
+
 export const CreatePollDtoSchema = z
   .object({
+    title: PollTitleSchema,
     question: z.string().trim().min(1, "Écris la question du sondage.").max(200, "La question fait 200 caractères au plus."),
     details: z.string().trim().max(1000, "Les précisions font 1000 caractères au plus.").nullish(),
     answerType: PollAnswerTypeSchema,
@@ -72,6 +76,8 @@ export const PollDtoSchema = z
   .object({
     id: z.string().uuid(),
     scope: z.enum(["club", "team"]),
+    /** `null` pour un sondage créé avant l'introduction du titre. */
+    title: z.string().nullable(),
     question: z.string(),
     details: z.string().nullable(),
     answerType: PollAnswerTypeSchema,
@@ -99,6 +105,13 @@ export const PollDtoSchema = z
   .openapi("PollDto");
 export type PollDto = z.infer<typeof PollDtoSchema>;
 
+/** Corps de `POST …/polls/:pollId/reopen` : `closesAt` facultatif (gardé s'il est encore dans le futur, sinon obligatoire). */
+export const PollReopenDtoSchema = z
+  .object({ closesAt: z.string().datetime({ offset: true, message: "closesAt doit être une date ISO 8601." }).optional().openapi({ description: "Nouvelle fin (ISO 8601, dans le futur). Absent : la date actuelle est gardée si elle est dans le futur, sinon 400 POLL_CLOSES_AT_REQUIRED." }) })
+  .strict()
+  .openapi("PollReopenDto");
+export type PollReopenDto = z.infer<typeof PollReopenDtoSchema>;
+
 export const PollListDtoSchema = z.object({ polls: z.array(PollDtoSchema) }).openapi("PollListDto");
 
 export const PollAudiencePreviewDtoSchema = z.object({ targeted: z.number().int(), reachable: z.number().int(), unreachable: z.number().int() }).openapi("PollAudiencePreviewDto");
@@ -109,6 +122,8 @@ const PollOptionCountDtoSchema = z.object({ id: z.string().uuid(), label: z.stri
 export const PollResultsDtoSchema = z
   .object({
     pollId: z.string().uuid(),
+    /** `null` pour un sondage créé avant l'introduction du titre. */
+    title: z.string().nullable(),
     answerType: PollAnswerTypeSchema,
     status: PollStatusSchema,
     open: z.boolean(),
@@ -190,6 +205,8 @@ export const PollPublicDtoSchema = z
   .object({
     id: z.string().uuid(),
     scope: z.enum(["club", "team"]),
+    /** `null` pour un sondage créé avant l'introduction du titre. */
+    title: z.string().nullable(),
     question: z.string(),
     details: z.string().nullable(),
     answerType: PollAnswerTypeSchema,
@@ -267,6 +284,9 @@ export const CreateTeamPollDtoSchema = CreatePollDtoSchema.omit({ audience: true
   .openapi("CreateTeamPollDto");
 export type CreateTeamPollDto = z.infer<typeof CreateTeamPollDtoSchema>;
 
+/** Corps de `POST …/team-polls/:pollId/reopen` : les liens et la nouvelle fin (facultative). */
+export const TeamPollReopenDtoSchema = PollReopenDtoSchema.extend({ tokens: TeamPollTokensSchema }).strict().openapi("TeamPollReopenDto");
+
 /** Corps de `POST …/team-polls/list` et `…/:pollId/close` : seulement les liens. */
 export const TeamPollRequestDtoSchema = z.object({ tokens: TeamPollTokensSchema }).strict().openapi("TeamPollRequestDto");
 
@@ -291,6 +311,8 @@ export const TeamPollRecipientsRequestDtoSchema = z
 export const TeamPollSummaryDtoSchema = z
   .object({
     id: z.string().uuid(),
+    /** `null` pour un sondage créé avant l'introduction du titre. */
+    title: z.string().nullable(),
     question: z.string(),
     answerType: PollAnswerTypeSchema,
     /** Comme `PollDto` et `PollResultsDto` : `sent` ou `closed` (jamais `draft` ici). */

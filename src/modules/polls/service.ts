@@ -54,6 +54,8 @@ export type PollRow = {
   id: string;
   club_id: string;
   scope: "club" | "team";
+  /** `null` : sondage créé avant l'introduction du titre. */
+  title: string | null;
   question: string;
   details: string | null;
   answer_type: "single" | "multiple" | "text";
@@ -253,6 +255,7 @@ export function toDto(row: PollRow, options: readonly OptionRow[], now: Date): P
   return {
     id: row.id,
     scope: row.scope,
+    title: row.title ?? null,
     question: row.question,
     details: row.details,
     answerType: row.answer_type,
@@ -372,6 +375,7 @@ export async function createDraft(ctx: PollCtx, dto: CreatePollDto, now: Date = 
     .insert({
       club_id: ctx.clubId,
       scope: "club",
+      title: dto.title,
       question: dto.question,
       details: dto.details || null,
       answer_type: dto.answerType,
@@ -405,6 +409,7 @@ export async function updateDraft(ctx: PollCtx, pollId: string, dto: UpdatePollD
   const answerType = dto.answerType ?? row.answer_type;
   const labels = checkedOptions(answerType, dto.options ?? (dto.answerType && dto.answerType !== row.answer_type ? [] : current.map((o) => o.label)));
   const patch: Database["public"]["Tables"]["club_polls"]["Update"] = { answer_type: answerType, updated_at: now.toISOString() };
+  if (dto.title !== undefined) patch.title = dto.title;
   if (dto.question !== undefined) patch.question = dto.question;
   if (dto.details !== undefined) patch.details = dto.details || null;
   if (dto.resultsVisibility !== undefined) patch.results_visibility = dto.resultsVisibility;
@@ -436,7 +441,11 @@ export async function deletePoll(ctx: PollCore, pollId: string): Promise<void> {
   const row = await loadPoll(ctx, pollId);
   const { data: reminders, error: reminderError } = await ctx.db.from("response_reminders").select("id").eq("club_id", ctx.clubId).eq("subject_type", "club_poll").eq("subject_id", row.id);
   if (reminderError) throw new Error(`Relances illisibles : ${reminderError.message}`);
-  const keys = [`poll:${row.id}:new`, `poll-auto:${row.id}`, ...((reminders ?? []) as { id: string }[]).map((r) => reminderDedupeKey(r.id))];
+  // Réouvertures : une clé par réouverture (`poll:<id>:reopen:<epoch>`), retrouvée par son préfixe.
+  const { data: reopened, error: reopenedError } = await ctx.db.from("notification_outbox").select("dedupe_key").eq("club_id", ctx.clubId).eq("kind", "POLL_REOPENED").eq("status", "pending");
+  if (reopenedError) throw new Error(`Notifications illisibles : ${reopenedError.message}`);
+  const reopenKeys = ((reopened ?? []) as { dedupe_key: string }[]).map((r) => r.dedupe_key).filter((key) => key.startsWith(`poll:${row.id}:reopen:`));
+  const keys = [`poll:${row.id}:new`, `poll-auto:${row.id}`, ...reopenKeys, ...((reminders ?? []) as { id: string }[]).map((r) => reminderDedupeKey(r.id))];
   // « expired » est un statut déjà prévu par la file : le cron ne reprend que « pending ».
   const { error: outboxError } = await ctx.db.from("notification_outbox").update({ status: "expired" }).eq("club_id", ctx.clubId).eq("status", "pending").in("dedupe_key", keys);
   if (outboxError) throw new Error(`Annulation des notifications échouée : ${outboxError.message}`);
@@ -515,6 +524,8 @@ export async function freezeAndNotify(ctx: PollCore, row: Pick<PollRow, "id">, p
 export async function sendPoll(ctx: PollCtx, pollId: string, now: Date = new Date()): Promise<PollDto> {
   const row = await loadPoll(ctx, pollId);
   if (row.status !== "draft") throw conflict("Ce sondage est déjà envoyé.", "POLL_ALREADY_SENT");
+  // Un brouillon d'avant l'introduction du titre n'en a pas : il en faut un avant l'envoi.
+  if (!row.title?.trim()) throw badRequest("Donne un titre au sondage avant de l'envoyer.", "POLL_TITLE_REQUIRED");
   if (Date.parse(row.closes_at) <= now.getTime()) throw conflict("La date de fin est passée : modifie-la avant d'envoyer.", "POLL_CLOSES_AT_PAST");
 
   const teams = await loadTeams(ctx.db, ctx.clubId);
@@ -532,6 +543,89 @@ export async function closePoll(ctx: PollCore, pollId: string, now: Date = new D
   if (error) throw new Error(`Clôture du sondage échouée : ${error.message}`);
   if (!data || data.length === 0) throw conflict("Ce sondage est déjà clos.", "POLL_ALREADY_CLOSED");
   return getPoll(ctx, row.id, now);
+}
+
+/** Au plus ce nombre de sondages d'équipe ouverts par équipe. */
+export const TEAM_POLL_MAX_OPEN = 5;
+
+/** Sondages d'équipe envoyés et encore ouverts qui visent `teamId` (le filtre est fait ici : aucun opérateur de tableau côté base). */
+export async function openTeamPollCount(ctx: PollCore, teamId: string, now: Date): Promise<number> {
+  const rows = await fetchAll<Pick<PollRow, "id" | "status" | "closes_at" | "audience_team_ids">>(
+    (from, to) => ctx.db.from("club_polls").select("id, status, closes_at, audience_team_ids").eq("club_id", ctx.clubId).eq("scope", "team").eq("status", "sent").order("id").range(from, to),
+    "Sondages d'équipe",
+  );
+  return rows.filter((r) => isOpen(r, now) && r.audience_team_ids.includes(teamId)).length;
+}
+
+/**
+ * Texte de la notification de réouverture : ni la question ni le titre (écran verrouillé).
+ * Ce n'est PAS une relance : rien dans `response_reminders`, le quota de relances ne bouge pas.
+ */
+export const POLL_REOPENED_TITLE = "Sondage rouvert";
+export const POLL_REOPENED_BODY = "Le club a rouvert un sondage, réponds dans l'app.";
+export const TEAM_POLL_REOPENED_BODY = "Ton coach a rouvert un sondage, réponds dans l'app.";
+
+/**
+ * Rouvre aux réponses un sondage clos (à la main) ou échu (`sent` dont la date de fin est passée) ;
+ * partagé par la route admin et la route coach (le coach vérifie ses droits avant, `row` vient de
+ * `managedTeamPoll`).
+ *
+ * - Brouillon : 409 `POLL_NOT_SENT` ; déjà ouvert : 409 `POLL_ALREADY_OPEN`.
+ * - `closesAt` fourni : même validation qu'à la création (`checkedClosesAt`). Absent : la date actuelle
+ *   est gardée si elle est encore dans le futur, sinon 400 `POLL_CLOSES_AT_REQUIRED`.
+ * - Sondage d'équipe : la limite de `TEAM_POLL_MAX_OPEN` sondages ouverts par équipe s'applique.
+ * - Ne touche ni les destinataires, ni les réponses, ni les compteurs figés, ni l'historique des relances.
+ * - La mise à jour est conditionnelle à l'état lu (statut ET date de fin) : de deux réouvertures
+ *   simultanées, une seule réussit, l'autre reçoit 409 `POLL_ALREADY_OPEN`.
+ * - Notifie (`POLL_REOPENED`) les joignables sans réponse, sauf, pour un sondage d'équipe, la fiche qui le signe.
+ *   La clé de déduplication porte l'instant de la réouverture : une deuxième réouverture notifie de nouveau.
+ * - La relance automatique 48 h avant la fin (`poll-auto:<id>`) garde sa clé : si elle est déjà partie avant
+ *   la clôture, elle ne repart pas après la réouverture (`runReminders` ignore une clé déjà vue).
+ */
+export async function reopenPoll(ctx: PollCore, row: PollRow, closesAt: string | undefined, now: Date): Promise<PollDto> {
+  if (row.status === "draft") throw conflict("Ce sondage n'est pas encore envoyé.", "POLL_NOT_SENT");
+  if (isOpen(row, now)) throw conflict("Ce sondage est déjà ouvert.", "POLL_ALREADY_OPEN");
+
+  let newClosesAt: string;
+  if (closesAt !== undefined) newClosesAt = checkedClosesAt(closesAt, now);
+  else if (Date.parse(row.closes_at) > now.getTime()) newClosesAt = row.closes_at;
+  else throw badRequest("La date de fin est passée : choisis une nouvelle date pour rouvrir le sondage.", "POLL_CLOSES_AT_REQUIRED");
+
+  if (row.scope === "team") {
+    for (const teamId of row.audience_team_ids) {
+      if ((await openTeamPollCount(ctx, teamId, now)) >= TEAM_POLL_MAX_OPEN) throw conflict(`Cette équipe a déjà ${TEAM_POLL_MAX_OPEN} sondages ouverts : clos-en un avant d'en rouvrir un autre.`, "TOO_MANY_OPEN_TEAM_POLLS");
+    }
+  }
+
+  const { data, error } = await ctx.db
+    .from("club_polls")
+    .update({ status: "sent", closed_at: null, closes_at: newClosesAt, updated_at: now.toISOString() })
+    .eq("id", row.id)
+    .eq("club_id", ctx.clubId)
+    .eq("status", row.status)
+    .eq("closes_at", row.closes_at)
+    .select("id");
+  if (error) throw new Error(`Réouverture du sondage échouée : ${error.message}`);
+  if (!data || data.length === 0) throw conflict("Ce sondage est déjà ouvert.", "POLL_ALREADY_OPEN");
+
+  await notifyReopened(ctx, row, now);
+  return getPoll(ctx, row.id, now);
+}
+
+/** Prévient les joignables sans réponse (`notify` n'échoue jamais : il journalise lui-même une mise en file ratée). */
+async function notifyReopened(ctx: PollCore, row: PollRow, now: Date): Promise<void> {
+  const silent = row.scope === "team" ? row.created_by_licencie_id : null;
+  const targets = (await loadEntries(ctx, row.id)).filter((e) => e.recipient.reachable && !e.response && (silent === null || e.recipient.licencie_id !== silent)).map((e) => e.recipient.licencie_id);
+  if (targets.length === 0) return;
+  await notify(ctx.db, {
+    clubId: ctx.clubId,
+    kind: "POLL_REOPENED",
+    dedupeKey: `poll:${row.id}:reopen:${now.getTime()}`,
+    licencieIds: targets,
+    title: POLL_REOPENED_TITLE,
+    body: row.scope === "team" ? TEAM_POLL_REOPENED_BODY : POLL_REOPENED_BODY,
+    path: (slug) => paths.poll(slug, row.id),
+  });
 }
 
 // ─── Résultats et destinataires ──────────────────────────────────────────────
@@ -634,6 +728,7 @@ export async function pollResults(ctx: PollCore, pollId: string, filter: { categ
 
   return {
     pollId: row.id,
+    title: row.title ?? null,
     answerType: row.answer_type,
     status: row.status,
     open: isOpen(row, now),
@@ -734,13 +829,13 @@ function toRecipientDto(entry: Entry, options: readonly OptionRow[]): PollRecipi
 
 const byName = (a: Entry, b: Entry): number => a.lastName.localeCompare(b.lastName, "fr") || a.firstName.localeCompare(b.firstName, "fr") || a.recipient.licencie_id.localeCompare(b.recipient.licencie_id);
 
-async function filteredEntries(ctx: PollCore, pollId: string, filter: RecipientFilter): Promise<{ entries: Entry[]; options: OptionRow[] }> {
+async function filteredEntries(ctx: PollCore, pollId: string, filter: RecipientFilter): Promise<{ row: PollRow; entries: Entry[]; options: OptionRow[] }> {
   const row = await loadPoll(ctx, pollId);
   if (row.status === "draft") throw conflict("Ce sondage n'est pas encore envoyé.", "POLL_NOT_SENT");
   const options = row.answer_type === "text" ? [] : await loadOptions(ctx, row.id);
   const all = await loadEntries(ctx, row.id);
   const entries = applyFilter(all, await checkFilterCategories(ctx, all, filter.categories), filter.status, filter.q, options);
-  return { entries: entries.sort(byName), options };
+  return { row, entries: entries.sort(byName), options };
 }
 
 /** Destinataires d'un sondage envoyé, paginés (curseur opaque). Jamais de coordonnées ni de numéro de licence. */
@@ -755,7 +850,7 @@ export async function pollRecipients(ctx: PollCore, pollId: string, filter: Reci
 
 // ─── Export CSV ──────────────────────────────────────────────────────────────
 
-const CSV_HEADER = ["Prénom", "Nom", "Catégorie", "Équipe", "Joignable", "Réponse", "Date de réponse"];
+const CSV_HEADER = ["Prénom", "Nom", "Catégorie", "Équipe", "Titre", "Joignable", "Réponse", "Date de réponse"];
 
 /** RFC 4180 ; une cellule qui commence par `= + - @` reçoit une apostrophe (pas de formule à l'ouverture dans un tableur). */
 export function csvCell(value: string): string {
@@ -765,11 +860,11 @@ export function csvCell(value: string): string {
 
 /** Mêmes colonnes que la liste des destinataires, tous les destinataires qui correspondent au filtre. BOM UTF-8 en tête, fins de ligne CRLF. */
 export async function exportCsv(ctx: PollCtx, pollId: string, filter: RecipientFilter = {}): Promise<string> {
-  const { entries, options } = await filteredEntries(ctx, pollId, filter);
+  const { row, entries, options } = await filteredEntries(ctx, pollId, filter);
   const lines = [CSV_HEADER, ...entries.map((e) => {
     const dto = toRecipientDto(e, options);
     const answer = dto.response ? (dto.response.text ?? dto.response.optionLabels.join(" | ")) : "";
-    return [dto.firstName, dto.lastName, dto.category ?? NO_CATEGORY_LABEL, dto.team?.name ?? "", dto.reachable ? "Oui" : "Non", answer, dto.answeredAt ?? ""];
+    return [dto.firstName, dto.lastName, dto.category ?? NO_CATEGORY_LABEL, dto.team?.name ?? "", row.title ?? "", dto.reachable ? "Oui" : "Non", answer, dto.answeredAt ?? ""];
   })];
   return `\uFEFF${lines.map((line) => line.map(csvCell).join(",")).join("\r\n")}\r\n`;
 }

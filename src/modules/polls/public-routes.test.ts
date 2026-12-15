@@ -81,6 +81,8 @@ interface Seed {
   scope?: "club" | "team";
   teamIds?: string[];
   clubId?: string;
+  /** `null` : sondage d'avant l'introduction du titre. */
+  title?: string | null;
 }
 function seedPoll(seed: Seed = {}): { id: string; optionIds: string[] } {
   seq += 1;
@@ -91,6 +93,7 @@ function seedPoll(seed: Seed = {}): { id: string; optionIds: string[] } {
     id,
     club_id: clubId,
     scope: seed.scope ?? "club",
+    title: seed.title === undefined ? "Repas du club" : seed.title,
     question: "Quel jour pour le repas ?",
     details: "Précisions",
     answer_type: answerType,
@@ -318,7 +321,7 @@ describe("détail d'un sondage", () => {
     expect(body.open).toBe(true);
     expect(body.results).toBeNull();
     expect(body.poll).toMatchObject({ id, answerType: "single", closesAt: inDays(10), teamName: null });
-    expect(Object.keys(body.poll).sort()).toEqual(["answerType", "closesAt", "details", "id", "options", "question", "scope", "teamName"]);
+    expect(Object.keys(body.poll).sort()).toEqual(["answerType", "closesAt", "details", "id", "options", "question", "scope", "teamName", "title"]);
     expect(body.people).toEqual([
       { licencieId: K1, firstName: "Kid1", currentResponse: { optionIds: [optionIds[1]], textAnswer: null, updatedAt: "2026-10-04T10:00:00.000Z" }, reminded: false },
       { licencieId: K2, firstName: "Kid2", currentResponse: null, reminded: false },
@@ -601,7 +604,7 @@ describe("résultats admin après des réponses publiques", () => {
     const admin = (path: string, init: { method?: string; body?: unknown } = {}) =>
       app.request(`/v1/clubs/${CLUB_A.id}/polls${path}`, { method: init.method ?? "GET", headers: { "content-type": "application/json", ...asUser("admin") }, body: init.body === undefined ? undefined : JSON.stringify(init.body) });
 
-    const created = await json<PollDto>(await admin("", { method: "POST", body: { question: "Repas du club ?", answerType: "single", options: ["Vendredi", "Samedi"], closesAt: inDays(7), audience: { type: "all" }, resultsVisibility: "respondents" } }));
+    const created = await json<PollDto>(await admin("", { method: "POST", body: { title: "Repas du club", question: "Repas du club ?", answerType: "single", options: ["Vendredi", "Samedi"], closesAt: inDays(7), audience: { type: "all" }, resultsVisibility: "respondents" } }));
     expect((await admin(`/${created.id}/send`, { method: "POST" })).status).toBe(200);
     const [friday, saturday] = created.options.map((o) => o.id);
 
@@ -623,5 +626,39 @@ describe("résultats admin après des réponses publiques", () => {
     const after = await json<PollResultsDto>(await admin(`/${created.id}/results`));
     expect(after.totals.answered).toBe(3);
     expect(after.options.map((o) => o.count)).toEqual([1, 2]);
+  });
+});
+
+describe("titre du sondage côté licencié", () => {
+  it("l'action CLUB_POLL et le détail portent le titre ; un ancien sondage donne null", async () => {
+    const titled = seedPoll({ title: "Repas de fin d'année" });
+    const legacy = seedPoll({ title: null });
+    const actions = pollActions(await homeOf("parent", [K1, K2]));
+    expect(Object.fromEntries(actions.map((a) => [a.poll.id, a.poll.title]))).toEqual({ [titled.id]: "Repas de fin d'année", [legacy.id]: null });
+    for (const [pollId, expected] of [[titled.id, "Repas de fin d'année"], [legacy.id, null]] as const) {
+      const res = await detailOf(pollId, as(K1, K2), asUser("parent"));
+      expect(res.status).toBe(200);
+      expect((await json<PollPublicDetailDto>(res)).poll.title).toBe(expected);
+    }
+  });
+});
+
+describe("réouverture : on peut de nouveau répondre", () => {
+  it("clos : POLL_CLOSED ; rouvert par l'admin : la réponse est enregistrée", async () => {
+    state.memberships.push({ id: "55555555-5555-4555-8555-000000000001", club_id: CLUB_A.id, user_id: "admin", status: "active" });
+    state.roles.push({ membership_id: "55555555-5555-4555-8555-000000000001", role: "club_admin", scope_team_id: null });
+    const admin = (path: string, body?: unknown) =>
+      app.request(`/v1/clubs/${CLUB_A.id}/polls${path}`, { method: "POST", headers: { "content-type": "application/json", ...asUser("admin") }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const { id, optionIds } = seedPoll({ status: "closed", recipients: [K1] });
+
+    const refused = await respond(id, { tokens: as(K1), licencieId: K1, optionIds: [optionIds[0]!] }, asUser("parent"));
+    expect(refused.status).toBe(409);
+
+    expect((await admin(`/${id}/reopen`)).status).toBe(200);
+    const ok = await respond(id, { tokens: as(K1), licencieId: K1, optionIds: [optionIds[0]!] }, asUser("parent"));
+    expect(ok.status).toBe(200);
+    const detail = await json<PollPublicDetailDto>(ok);
+    expect(detail.open).toBe(true);
+    expect(detail.people[0]?.currentResponse?.optionIds).toEqual([optionIds[0]]);
   });
 });

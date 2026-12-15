@@ -906,6 +906,7 @@ export interface Database {
           id: string;
           club_id: string;
           scope: "club" | "team";
+          title: string | null;
           question: string;
           details: string | null;
           answer_type: "single" | "multiple" | "text";
@@ -930,6 +931,7 @@ export interface Database {
           id?: string;
           club_id: string;
           scope?: "club" | "team";
+          title?: string | null;
           question: string;
           details?: string | null;
           answer_type: "single" | "multiple" | "text";

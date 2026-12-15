@@ -158,6 +158,7 @@ import {
   PollPublicRequestDtoSchema,
   PollRecipientListDtoSchema,
   PollRemindDtoSchema,
+  PollReopenDtoSchema,
   PollRemindResultDtoSchema,
   PollRespondDtoSchema,
   PollResultsDtoSchema,
@@ -166,6 +167,7 @@ import {
   TeamPollListDtoSchema,
   TeamPollRecipientsRequestDtoSchema,
   TeamPollRemindDtoSchema,
+  TeamPollReopenDtoSchema,
   TeamPollRequestDtoSchema,
   TeamPollResultsRequestDtoSchema,
 } from "./contracts/polls.js";
@@ -1537,8 +1539,17 @@ registry.registerPath({ method: "post", path: "/v1/public/clubs/{clubSlug}/team-
   registry.registerPath({ method: "get", path: `${base}/{pollId}`, security: bearerAuth, request: { params: pollParams }, responses: { 200: jsonResponse("Sondage", PollDtoSchema), ...errorResponses, ...manager } });
   registry.registerPath({ method: "patch", path: `${base}/{pollId}`, security: bearerAuth, request: { params: pollParams, ...body(UpdatePollDtoSchema) }, responses: { 200: jsonResponse("Brouillon modifié", PollDtoSchema), ...errorResponses, ...manager, ...validationResponses } });
   registry.registerPath({ method: "delete", path: `${base}/{pollId}`, security: bearerAuth, request: { params: pollParams }, responses: { 204: { description: "Sondage supprimé définitivement (brouillon, envoyé ou clos)" }, ...errorResponses, ...manager, ...validationResponses } });
-  registry.registerPath({ method: "post", path: `${base}/{pollId}/send`, security: bearerAuth, request: { params: pollParams }, responses: { 200: jsonResponse("Sondage envoyé, destinataires figés", PollDtoSchema), ...errorResponses, ...manager, ...validationResponses } });
+  registry.registerPath({ method: "post", path: `${base}/{pollId}/send`, security: bearerAuth, description: "Envoie un brouillon. Brouillon sans titre : 400 POLL_TITLE_REQUIRED (« Donne un titre au sondage avant de l'envoyer. »).", request: { params: pollParams }, responses: { 200: jsonResponse("Sondage envoyé, destinataires figés", PollDtoSchema), ...errorResponses, ...manager, ...validationResponses } });
   registry.registerPath({ method: "post", path: `${base}/{pollId}/close`, security: bearerAuth, request: { params: pollParams }, responses: { 200: jsonResponse("Sondage clos", PollDtoSchema), ...errorResponses, ...manager, ...validationResponses } });
+  registry.registerPath({
+    method: "post",
+    path: `${base}/{pollId}/reopen`,
+    security: bearerAuth,
+    description:
+      "Rouvre aux réponses un sondage clos (à la main) ou échu (envoyé, date de fin passée), du club ou d'équipe. Destinataires, réponses, effectifs figés et historique des relances ne changent pas. `closesAt` (futur) est facultatif : absent, la date actuelle est gardée si elle est encore dans le futur, sinon 400 POLL_CLOSES_AT_REQUIRED. Les joignables sans réponse reçoivent une notification `POLL_REOPENED` (jamais la question ni le titre), qui n'est pas une relance. Brouillon : 409 POLL_NOT_SENT ; déjà ouvert (ou réouverture simultanée perdue) : 409 POLL_ALREADY_OPEN ; sondage d'équipe : 409 TOO_MANY_OPEN_TEAM_POLLS au-delà de 5 sondages ouverts par équipe.",
+    request: { params: pollParams, ...body(PollReopenDtoSchema) },
+    responses: { 200: jsonResponse("Sondage rouvert (`open: true`)", PollDtoSchema), ...errorResponses, ...manager, ...validationResponses },
+  });
   registry.registerPath({
     method: "post",
     path: `${base}/{pollId}/remind`,
@@ -1629,6 +1640,14 @@ registry.registerPath({ method: "post", path: "/v1/public/clubs/{clubSlug}/team-
     },
   });
   registry.registerPath({ method: "post", path: `${base}/{pollId}/close`, request: { params: pollParams, ...body(TeamPollRequestDtoSchema) }, responses: { 200: jsonResponse("Sondage clos", PollDtoSchema), ...errorResponses, ...validationResponses, ...notFoundPoll, 409: jsonResponse("Déjà clos (POLL_ALREADY_CLOSED)", ErrorEnvelopeSchema) } });
+  registry.registerPath({
+    method: "post",
+    path: `${base}/{pollId}/reopen`,
+    description:
+      "Rouvre aux réponses un sondage d'équipe clos ou échu que l'appelant gère (toutes ses équipes). Mêmes règles que l'admin : `closesAt` facultatif (POLL_CLOSES_AT_REQUIRED si la date actuelle est passée), POLL_NOT_SENT, POLL_ALREADY_OPEN, TOO_MANY_OPEN_TEAM_POLLS (5 ouverts par équipe). Un sondage du club ou d'équipes non gérées : 404 POLL_NOT_FOUND.",
+    request: { params: pollParams, ...body(TeamPollReopenDtoSchema) },
+    responses: { 200: jsonResponse("Sondage rouvert (`open: true`)", PollDtoSchema), ...errorResponses, ...validationResponses, ...notFoundPoll, 409: jsonResponse("POLL_ALREADY_OPEN, TOO_MANY_OPEN_TEAM_POLLS", ErrorEnvelopeSchema) },
+  });
   registry.registerPath({ method: "post", path: `${base}/{pollId}/delete`, request: { params: pollParams, ...body(TeamPollRequestDtoSchema) }, responses: { 204: { description: "Sondage supprimé définitivement" }, ...errorResponses, ...validationResponses, ...notFoundPoll } });
 }
 

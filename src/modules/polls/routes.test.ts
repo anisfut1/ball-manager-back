@@ -73,7 +73,7 @@ const json = async <T>(res: Response) => (await res.json()) as T;
 const errorCode = async (res: Response) => (await res.json() as { error: { code: string } }).error.code;
 
 const inDays = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString();
-const draftBody = (over: Record<string, unknown> = {}) => ({ question: "Quel jour pour le repas du club ?", answerType: "single", options: ["Vendredi", "Samedi"], closesAt: inDays(7), audience: { type: "all" }, ...over });
+const draftBody = (over: Record<string, unknown> = {}) => ({ title: "Repas du club", question: "Quel jour pour le repas du club ?", answerType: "single", options: ["Vendredi", "Samedi"], closesAt: inDays(7), audience: { type: "all" }, ...over });
 
 async function createPoll(over: Record<string, unknown> = {}, as = "admin"): Promise<PollDto> {
   const res = await polls("", { method: "POST", body: draftBody(over), as });
@@ -160,6 +160,7 @@ const ALL_ROUTES: { method: string; path: (id: string) => string; body?: unknown
   { method: "DELETE", path: (id) => `/${id}` },
   { method: "POST", path: (id) => `/${id}/send` },
   { method: "POST", path: (id) => `/${id}/close` },
+  { method: "POST", path: (id) => `/${id}/reopen` },
   { method: "GET", path: (id) => `/${id}/results` },
   { method: "GET", path: (id) => `/${id}/recipients` },
   { method: "GET", path: (id) => `/${id}/export.csv` },
@@ -509,11 +510,11 @@ describe("export CSV", () => {
     const bytes = new Uint8Array(await res.clone().arrayBuffer());
     expect([...bytes.slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
     const body = await res.text();
-    expect(body.startsWith("Prénom,Nom,Catégorie,Équipe,Joignable,Réponse,Date de réponse\r\n")).toBe(true);
-    expect(body).toContain('Ana,Martin,U15,U15 1 (F),Oui,"Oui, ""bien sûr""\nà samedi",2026-12-12T10:00:00.000Z\r\n');
-    expect(body).toContain("Eva,Roux,Seniors,Seniors 1 (M),Oui,'=1+1,2026-12-12T10:00:00.000Z\r\n");
-    expect(body).toContain("Ben,Durand,Sans catégorie,,Oui,,\r\n");
-    expect(body).toContain("Fay,Moreau,U9,,Non,,\r\n");
+    expect(body.startsWith("Prénom,Nom,Catégorie,Équipe,Titre,Joignable,Réponse,Date de réponse\r\n")).toBe(true);
+    expect(body).toContain('Ana,Martin,U15,U15 1 (F),Repas du club,Oui,"Oui, ""bien sûr""\nà samedi",2026-12-12T10:00:00.000Z\r\n');
+    expect(body).toContain("Eva,Roux,Seniors,Seniors 1 (M),Repas du club,Oui,'=1+1,2026-12-12T10:00:00.000Z\r\n");
+    expect(body).toContain("Ben,Durand,Sans catégorie,,Repas du club,Oui,,\r\n");
+    expect(body).toContain("Fay,Moreau,U9,,Repas du club,Non,,\r\n");
   });
 
   it("choix multiples : libellés séparés par « | »", async () => {
@@ -798,5 +799,274 @@ describe("équipes proposables", () => {
   it("sentinelles : ni e-mail, ni téléphone, ni numéro de licence, ni date de naissance", async () => {
     const text = await (await polls("/teams")).text();
     for (const sentinel of SENTINELS) expect(text).not.toContain(sentinel);
+  });
+});
+
+describe("titre du sondage", () => {
+  const rejected = async (over: Record<string, unknown>) => {
+    const res = await polls("", { method: "POST", body: draftBody(over) });
+    expect(res.status).toBe(400);
+    return res;
+  };
+
+  it("création sans titre, vide ou de 81 caractères : 400, rien d'écrit", async () => {
+    const { title: _title, ...withoutTitle } = draftBody();
+    const missing = await polls("", { method: "POST", body: withoutTitle });
+    expect(missing.status).toBe(400);
+    expect(JSON.stringify(await missing.json())).toContain("Donne un titre au sondage.");
+    await rejected({ title: "" });
+    await rejected({ title: "   " });
+    expect(JSON.stringify(await (await rejected({ title: "x".repeat(81) })).json())).toContain("Le titre fait 80 caractères au plus.");
+    expect(state.clubPolls).toHaveLength(0);
+  });
+
+  it("80 caractères passent ; les espaces autour sont retirés", async () => {
+    expect((await createPoll({ title: "x".repeat(80) })).title).toBe("x".repeat(80));
+    const trimmed = await createPoll({ title: "   Tournoi de Noël \t" });
+    expect(trimmed.title).toBe("Tournoi de Noël");
+    expect(state.clubPolls.at(-1)?.title).toBe("Tournoi de Noël");
+  });
+
+  it("un brouillon se modifie sans titre (facultatif) ; un titre fourni est validé et enregistré", async () => {
+    const poll = await createPoll();
+    const same = await json<PollDto>(await polls(`/${poll.id}`, { method: "PATCH", body: { question: "Autre ?" } }));
+    expect(same.title).toBe("Repas du club");
+    const renamed = await json<PollDto>(await polls(`/${poll.id}`, { method: "PATCH", body: { title: "  Nouveau titre " } }));
+    expect(renamed.title).toBe("Nouveau titre");
+    expect((await polls(`/${poll.id}`, { method: "PATCH", body: { title: "" } })).status).toBe(400);
+    expect((await polls(`/${poll.id}`, { method: "PATCH", body: { title: "x".repeat(81) } })).status).toBe(400);
+  });
+
+  it("envoi d'un brouillon sans titre : 400 POLL_TITLE_REQUIRED, il reste un brouillon", async () => {
+    const poll = await createPoll();
+    state.clubPolls.find((p) => p.id === poll.id)!.title = null;
+    const res = await polls(`/${poll.id}/send`, { method: "POST" });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error: { code: string; message: string } };
+    expect(body.error).toMatchObject({ code: "POLL_TITLE_REQUIRED", message: "Donne un titre au sondage avant de l'envoyer." });
+    expect(state.clubPolls.find((p) => p.id === poll.id)?.status).toBe("draft");
+    expect(notifyMock).not.toHaveBeenCalled();
+    // Une fois le titre donné, l'envoi passe.
+    await polls(`/${poll.id}`, { method: "PATCH", body: { title: "Repas" } });
+    expect((await polls(`/${poll.id}/send`, { method: "POST" })).status).toBe(200);
+  });
+
+  it("le titre est dans le sondage, la liste, les résultats et le CSV", async () => {
+    const sent = await sentPoll({ title: "Tournoi de Noël" });
+    expect(sent.title).toBe("Tournoi de Noël");
+    expect((await json<PollDto>(await polls(`/${sent.id}`))).title).toBe("Tournoi de Noël");
+    expect((await json<{ polls: PollDto[] }>(await polls(""))).polls[0]?.title).toBe("Tournoi de Noël");
+    expect((await json<PollResultsDto>(await polls(`/${sent.id}/results`))).title).toBe("Tournoi de Noël");
+    const csv = await (await polls(`/${sent.id}/export.csv`)).text();
+    expect(csv).toContain("Équipe,Titre,Joignable");
+    expect(csv).toContain(",Tournoi de Noël,Oui,");
+  });
+
+  it("un ancien sondage sans titre (null) reste lisible partout, cellule CSV vide", async () => {
+    const sent = await sentPoll();
+    state.clubPolls.find((p) => p.id === sent.id)!.title = null;
+    expect((await json<PollDto>(await polls(`/${sent.id}`))).title).toBeNull();
+    expect((await json<{ polls: PollDto[] }>(await polls(""))).polls[0]?.title).toBeNull();
+    expect((await json<PollResultsDto>(await polls(`/${sent.id}/results`))).title).toBeNull();
+    expect((await polls(`/${sent.id}/recipients`)).status).toBe(200);
+    const csv = await (await polls(`/${sent.id}/export.csv`)).text();
+    expect(csv).toContain("Ana,Martin,U15,U15 1 (F),,Oui,");
+    // Il se clôt et se relance comme avant.
+    expect((await polls(`/${sent.id}/close`, { method: "POST" })).status).toBe(200);
+  });
+
+  it("sentinelle : ni la question ni le titre ne sont dans une notification", async () => {
+    const sent = await sentPoll({ title: "TITRE-SENTINELLE", question: "QUESTION-SENTINELLE ?" });
+    answer(sent.id, ANA, { option_ids: [] });
+    await polls(`/${sent.id}/remind`, { method: "POST", body: {} });
+    expect(notifyMock).toHaveBeenCalled();
+    const sent_ = JSON.stringify(notifyMock.mock.calls);
+    expect(sent_).not.toContain("TITRE-SENTINELLE");
+    expect(sent_).not.toContain("QUESTION-SENTINELLE");
+  });
+});
+
+describe("réouverture d'un sondage clos", () => {
+  const reopen = (id: string, body?: unknown, as = "admin") => polls(`/${id}/reopen`, { method: "POST", body, as });
+  const row = (id: string) => state.clubPolls.find((p) => p.id === id)!;
+  const codeAndMessage = async (res: Response) => ((await res.json()) as { error: { code: string; message: string } }).error;
+  const kinds = () => notifyMock.mock.calls.map((c) => (c as unknown as [unknown, { kind: string }])[1].kind);
+  const reopenedCalls = () => notifyMock.mock.calls.map((c) => (c as unknown as [unknown, { kind: string; dedupeKey: string; licencieIds: string[]; title: string; body: string }])[1]).filter((n) => n.kind === "POLL_REOPENED");
+  /** Envoyé, puis clos à la main : la date de fin reste dans le futur. */
+  async function closedPoll(over: Record<string, unknown> = {}): Promise<PollDto> {
+    const sent = await sentPoll(over);
+    expect((await polls(`/${sent.id}/close`, { method: "POST" })).status).toBe(200);
+    notifyMock.mockClear();
+    return sent;
+  }
+  /** Envoyé, puis échu : la date de fin est passée, le statut reste `sent`. */
+  async function expiredPoll(): Promise<PollDto> {
+    const sent = await sentPoll();
+    row(sent.id).closes_at = inDays(-1);
+    notifyMock.mockClear();
+    return sent;
+  }
+
+  it("clos, date de fin encore future, sans closesAt : ouvert, date gardée, closed_at effacé", async () => {
+    const sent = await closedPoll();
+    const res = await reopen(sent.id);
+    expect(res.status).toBe(200);
+    const poll = await json<PollDto>(res);
+    expect(poll).toMatchObject({ id: sent.id, status: "sent", open: true, closedAt: null, closesAt: sent.closesAt });
+    expect(row(sent.id)).toMatchObject({ status: "sent", closed_at: null, closes_at: sent.closesAt });
+  });
+
+  it("échu : sans closesAt, 400 POLL_CLOSES_AT_REQUIRED ; avec une date future, ouvert", async () => {
+    const sent = await expiredPoll();
+    const expiredAt = row(sent.id).closes_at;
+    const refused = await reopen(sent.id);
+    expect(refused.status).toBe(400);
+    expect(await codeAndMessage(refused)).toEqual({ code: "POLL_CLOSES_AT_REQUIRED", message: "La date de fin est passée : choisis une nouvelle date pour rouvrir le sondage." });
+    expect(row(sent.id)).toMatchObject({ status: "sent", closes_at: expiredAt });
+    const later = inDays(3);
+    const res = await reopen(sent.id, { closesAt: later });
+    expect(res.status).toBe(200);
+    expect(await json<PollDto>(res)).toMatchObject({ open: true, status: "sent", closesAt: later });
+  });
+
+  it("clos avec une nouvelle date : la date est remplacée", async () => {
+    const sent = await closedPoll();
+    const later = inDays(20);
+    expect((await json<PollDto>(await reopen(sent.id, { closesAt: later }))).closesAt).toBe(later);
+  });
+
+  it("closesAt passé ou invalide : 400, rien ne change", async () => {
+    const sent = await closedPoll();
+    const past = await reopen(sent.id, { closesAt: inDays(-1) });
+    expect(past.status).toBe(400);
+    expect(await errorCode(past)).toBe("CLOSES_AT_PAST");
+    expect((await reopen(sent.id, { closesAt: "demain" })).status).toBe(400);
+    expect(row(sent.id).status).toBe("closed");
+    expect(notifyMock).not.toHaveBeenCalled();
+  });
+
+  it("brouillon : 409 POLL_NOT_SENT ; déjà ouvert : 409 POLL_ALREADY_OPEN", async () => {
+    const draft = await createPoll();
+    const notSent = await reopen(draft.id);
+    expect([notSent.status, await errorCode(notSent)]).toEqual([409, "POLL_NOT_SENT"]);
+    const sent = await sentPoll();
+    const already = await reopen(sent.id);
+    expect([already.status, await errorCode(already)]).toEqual([409, "POLL_ALREADY_OPEN"]);
+    expect(row(draft.id).status).toBe("draft");
+  });
+
+  it("sondage inconnu ou d'un autre club : 404 ; correspondant_club : autorisé", async () => {
+    expect((await reopen("aaaaaaaa-9999-4999-8999-000000000009")).status).toBe(404);
+    const sent = await closedPoll();
+    expect((await reopen(sent.id, undefined, "adminb")).status).toBe(404);
+    expect((await reopen(sent.id, undefined, "corr")).status).toBe(200);
+  });
+
+  it("destinataires, réponses, effectifs figés et relances ne changent pas ; on peut de nouveau répondre", async () => {
+    const sent = await sentPoll();
+    answer(sent.id, ANA, { option_ids: sent.options.map((o) => o.id).slice(0, 1) });
+    expect((await polls(`/${sent.id}/remind`, { method: "POST", body: {} })).status).toBe(200);
+    await polls(`/${sent.id}/close`, { method: "POST" });
+    const snapshot = () => JSON.stringify({ recipients: state.clubPollRecipients, responses: state.clubPollResponses, reminders: state.responseReminders, counts: [row(sent.id).targeted_count, row(sent.id).reachable_count, row(sent.id).sent_at] });
+    const before = snapshot();
+    const resultsBefore = await json<PollResultsDto>(await polls(`/${sent.id}/results`));
+    expect(resultsBefore.open).toBe(false);
+    expect((await reopen(sent.id)).status).toBe(200);
+    expect(snapshot()).toBe(before);
+    const resultsAfter = await json<PollResultsDto>(await polls(`/${sent.id}/results`));
+    expect(resultsAfter).toEqual({ ...resultsBefore, open: true, status: "sent" });
+  });
+
+  it("notifie POLL_REOPENED aux seuls joignables sans réponse ; texte du club, lien du sondage, jamais la question ni le titre", async () => {
+    const sent = await sentPoll({ title: "TITRE-SENTINELLE", question: "QUESTION-SENTINELLE ?" });
+    const reachableIds = state.clubPollRecipients.filter((r) => r.poll_id === sent.id && r.reachable).map((r) => r.licencie_id as string);
+    expect(reachableIds).toContain(ANA);
+    answer(sent.id, ANA, { option_ids: sent.options.map((o) => o.id).slice(0, 1) });
+    await polls(`/${sent.id}/close`, { method: "POST" });
+    notifyMock.mockClear();
+    expect((await reopen(sent.id)).status).toBe(200);
+    expect(reopenedCalls()).toHaveLength(1);
+    const [note] = reopenedCalls();
+    expect(note).toMatchObject({ title: "Sondage rouvert", body: "Le club a rouvert un sondage, réponds dans l'app." });
+    expect([...note!.licencieIds].sort()).toEqual(reachableIds.filter((id) => id !== ANA).sort());
+    expect(note!.dedupeKey).toMatch(new RegExp(`^poll:${sent.id}:reopen:\\d+$`));
+    const path = (notifyMock.mock.calls[0] as unknown as [unknown, { path: (slug: string) => string }])[1].path("club-a");
+    expect(path).toBe(`/public/club-a/sondages/${sent.id}`);
+    expect(JSON.stringify(notifyMock.mock.calls)).not.toMatch(/SENTINELLE/);
+  });
+
+  it("ce n'est pas une relance : rien dans response_reminders, le quota (used) ne bouge pas", async () => {
+    const sent = await sentPoll();
+    await polls(`/${sent.id}/remind`, { method: "POST", body: {} });
+    const used = async () => (await json<PollResultsDto>(await polls(`/${sent.id}/results`))).reminders;
+    const before = await used();
+    expect(before.used).toBe(1);
+    const rowsBefore = state.responseReminders.length;
+    await polls(`/${sent.id}/close`, { method: "POST" });
+    expect((await reopen(sent.id)).status).toBe(200);
+    expect(state.responseReminders).toHaveLength(rowsBefore);
+    expect((await used()).used).toBe(1);
+  });
+
+  it("une deuxième réouverture notifie de nouveau, avec une autre dedupeKey", async () => {
+    const sent = await sentPoll();
+    await polls(`/${sent.id}/close`, { method: "POST" });
+    notifyMock.mockClear();
+    expect((await reopen(sent.id)).status).toBe(200);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await polls(`/${sent.id}/close`, { method: "POST" });
+    expect((await reopen(sent.id)).status).toBe(200);
+    const keys = reopenedCalls().map((n) => n.dedupeKey);
+    expect(keys).toHaveLength(2);
+    expect(new Set(keys).size).toBe(2);
+  });
+
+  it("personne à prévenir (tous ont répondu) : rouvert, aucune notification", async () => {
+    const sent = await sentPoll();
+    for (const r of state.clubPollRecipients.filter((x) => x.poll_id === sent.id && x.reachable)) answer(sent.id, r.licencie_id as string, { option_ids: sent.options.map((o) => o.id).slice(0, 1) });
+    await polls(`/${sent.id}/close`, { method: "POST" });
+    notifyMock.mockClear();
+    expect((await reopen(sent.id)).status).toBe(200);
+    expect(notifyMock).not.toHaveBeenCalled();
+  });
+
+  it("sentinelle : deux réouvertures lancées avec la MÊME lecture périmée du sondage, la seconde est refusée (mise à jour conditionnelle)", async () => {
+    const { reopenPoll } = await import("./service.js");
+    const core = () => ({ db: buildFakeClubSupabase(state), clubId: CLUB_A.id });
+    for (const make of [closedPoll, expiredPoll]) {
+      const sent = await make();
+      const stale = { ...row(sent.id) } as unknown as Parameters<typeof reopenPoll>[1];
+      const closesAt = inDays(6);
+      await reopenPoll(core(), stale, closesAt, new Date());
+      await expect(reopenPoll(core(), stale, closesAt, new Date())).rejects.toMatchObject({ status: 409, code: "POLL_ALREADY_OPEN" });
+      expect(reopenedCalls().length).toBeGreaterThanOrEqual(1);
+    }
+  });
+
+  it("sentinelle : deux réouvertures simultanées d'un sondage clos, une seule réussit (409 POLL_ALREADY_OPEN)", async () => {
+    const sent = await closedPoll();
+    const results = await Promise.all([reopen(sent.id), reopen(sent.id)]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+    const loser = results.find((r) => r.status === 409)!;
+    expect(await errorCode(loser)).toBe("POLL_ALREADY_OPEN");
+    expect(reopenedCalls()).toHaveLength(1);
+  });
+
+  it("sentinelle : deux réouvertures simultanées d'un sondage échu, une seule réussit", async () => {
+    const sent = await expiredPoll();
+    const closesAt = inDays(4);
+    const results = await Promise.all([reopen(sent.id, { closesAt }), reopen(sent.id, { closesAt })]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(reopenedCalls()).toHaveLength(1);
+  });
+
+  it("sentinelle : aucun texte de notification d'un sondage ne contient la question ni le titre", async () => {
+    const sent = await sentPoll({ title: "TITRE-SENTINELLE", question: "QUESTION-SENTINELLE ?", details: "DETAIL-SENTINELLE" });
+    await polls(`/${sent.id}/remind`, { method: "POST", body: { message: "MESSAGE-SENTINELLE" } });
+    await polls(`/${sent.id}/close`, { method: "POST" });
+    await reopen(sent.id);
+    expect(kinds()).toEqual(expect.arrayContaining(["POLL_NEW", "POLL_REMINDER", "POLL_REOPENED"]));
+    const texts = JSON.stringify(notifyMock.mock.calls.map((c) => { const n = (c as unknown as [unknown, { title: string; body: string }])[1]; return [n.title, n.body]; }));
+    expect(texts).not.toMatch(/SENTINELLE/);
   });
 });
