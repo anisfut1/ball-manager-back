@@ -230,7 +230,13 @@ async function trainingReminders(db: DbClient, club: { id: string; timezone: str
   return out;
 }
 
-/** Sondages ouverts qui se terminent bientôt : relance des joignables sans réponse (si l'admin n'a pas désactivé `auto_remind`). */
+/**
+ * Sondages ouverts qui se terminent bientôt : relance des joignables sans réponse (si l'admin n'a pas désactivé `auto_remind`).
+ *
+ * Réouverture : la clé de déduplication reste `poll-auto:<id>`. Une relance déjà partie (ou en file) avant la
+ * clôture ne repart donc pas après une réouverture, même avec une nouvelle date de fin ; une relance jamais
+ * envoyée reste possible dans les 48 h avant la nouvelle fin.
+ */
 async function pollReminders(db: DbClient, club: { id: string; timezone: string }, now: Date): Promise<Planned[]> {
   const horizon = new Date(now.getTime() + REMINDER_WINDOWS.pollClosing.max * HOUR).toISOString();
   const { data: pollRows } = await db.from("club_polls").select("id, scope, status, auto_remind, closes_at, created_by_licencie_id").eq("club_id", club.id).eq("status", "sent").eq("auto_remind", true).gt("closes_at", now.toISOString()).lte("closes_at", horizon);

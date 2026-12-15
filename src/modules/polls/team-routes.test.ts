@@ -590,3 +590,141 @@ describe("titre du sondage d'équipe", () => {
     expect(results.title).toBe("Tournoi de Noël");
   });
 });
+
+describe("POST /team-polls/:pollId/reopen", () => {
+  const reopen = (who: string, id: string, extra: Record<string, unknown> = {}) => call(`/${id}/reopen`, { tokens: [tokenOf(who)], ...extra });
+  const close = (who: string, id: string) => call(`/${id}/close`, { tokens: [tokenOf(who)] });
+  const reopened = () => notifications().filter((n) => n.kind === "POLL_REOPENED");
+  const row = (id: string) => state.clubPolls.find((p) => p.id === id)!;
+  const code = async (res: Response) => ((await res.json()) as { error: { code: string } }).error.code;
+
+  it("le coach rouvre son sondage clos : ouvert, date gardée, équipes renvoyées, réponses et destinataires intacts", async () => {
+    const id = await pollIdOf(await create(COACH15));
+    const yes = state.clubPollOptions.find((o) => o.poll_id === id && o.label === "Oui")!.id as string;
+    respond(id, P1, [yes]);
+    await close(COACH15, id);
+    const before = JSON.stringify({ recipients: state.clubPollRecipients, responses: state.clubPollResponses, counts: [row(id).targeted_count, row(id).reachable_count] });
+    const res = await reopen(COACH15, id);
+    expect(res.status).toBe(200);
+    expect(await json<PollDto>(res)).toMatchObject({ id, status: "sent", open: true, closedAt: null, closesAt: inDays(5), scope: "team", teams: [{ id: U15F, name: "U15 (F)" }] });
+    expect(JSON.stringify({ recipients: state.clubPollRecipients, responses: state.clubPollResponses, counts: [row(id).targeted_count, row(id).reachable_count] })).toBe(before);
+  });
+
+  it("notification POLL_REOPENED : texte d'équipe, joignables sans réponse, sans le créateur ni les répondants, sans relance enregistrée", async () => {
+    const id = await pollIdOf(await create(COACH15, { title: "TITRE-SENTINELLE", question: "QUESTION-SENTINELLE" }));
+    const yes = state.clubPollOptions.find((o) => o.poll_id === id && o.label === "Oui")!.id as string;
+    respond(id, P1, [yes]);
+    await close(COACH15, id);
+    notifyMock.mockClear();
+    await reopen(COACH15, id);
+    expect(reopened()).toHaveLength(1);
+    expect(reopened()[0]).toMatchObject({ title: "Sondage rouvert", body: "Ton coach a rouvert un sondage, réponds dans l'app." });
+    // Destinataires : P1 (a répondu), P2, COACH15 (créateur), COACH_PLAYER, COACH_BOTH.
+    expect(reopened()[0]!.licencieIds.sort()).toEqual([P2, COACH_PLAYER, COACH_BOTH].sort());
+    expect(JSON.stringify(notifyMock.mock.calls)).not.toContain("SENTINELLE");
+    expect(state.responseReminders).toHaveLength(0);
+  });
+
+  it("une deuxième réouverture notifie de nouveau, avec une autre dedupeKey", async () => {
+    const id = await pollIdOf(await create(COACH15));
+    await close(COACH15, id);
+    await reopen(COACH15, id);
+    vi.setSystemTime(new Date(NOW.getTime() + 60_000));
+    await close(COACH15, id);
+    await reopen(COACH15, id);
+    const keys = notifyMock.mock.calls.map((c) => (c[1] as { kind: string; dedupeKey: string })).filter((n) => n.kind === "POLL_REOPENED").map((n) => n.dedupeKey);
+    expect(keys).toHaveLength(2);
+    expect(new Set(keys).size).toBe(2);
+  });
+
+  it("échu : closesAt obligatoire (400 POLL_CLOSES_AT_REQUIRED), puis ouvert avec une date future ; une date passée : 400", async () => {
+    const id = await pollIdOf(await create(COACH15));
+    vi.setSystemTime(new Date(NOW.getTime() + 6 * 86_400_000));
+    const refused = await reopen(COACH15, id);
+    expect([refused.status, await code(refused)]).toEqual([400, "POLL_CLOSES_AT_REQUIRED"]);
+    expect((await reopen(COACH15, id, { closesAt: inDays(-1) })).status).toBe(400);
+    const later = new Date(NOW.getTime() + 9 * 86_400_000).toISOString();
+    const ok = await reopen(COACH15, id, { closesAt: later });
+    expect(ok.status).toBe(200);
+    expect(await json<PollDto>(ok)).toMatchObject({ open: true, closesAt: later });
+  });
+
+  it("déjà ouvert : 409 POLL_ALREADY_OPEN", async () => {
+    const id = await pollIdOf(await create(COACH15));
+    const res = await reopen(COACH15, id);
+    expect([res.status, await code(res)]).toEqual([409, "POLL_ALREADY_OPEN"]);
+    expect(notifications().filter((n) => n.kind === "POLL_REOPENED")).toHaveLength(0);
+  });
+
+  it("limite : une équipe qui a déjà 5 sondages ouverts ne peut pas en rouvrir un (409 TOO_MANY_OPEN_TEAM_POLLS)", async () => {
+    const first = await pollIdOf(await create(COACH15));
+    await close(COACH15, first);
+    for (let n = 0; n < 5; n += 1) expect((await create(COACH15)).status).toBe(200);
+    const res = await reopen(COACH15, first);
+    expect([res.status, await code(res)]).toEqual([409, "TOO_MANY_OPEN_TEAM_POLLS"]);
+    expect(row(first).status).toBe("closed");
+    // Une place se libère : la réouverture passe.
+    await close(COACH15, state.clubPolls.find((p) => p.status === "sent")!.id as string);
+    expect((await reopen(COACH15, first)).status).toBe(200);
+  });
+
+  it("coach d'une autre équipe, sondage du club, brouillon, autre club, inconnu : 404 POLL_NOT_FOUND, rien ne change", async () => {
+    const mine = await pollIdOf(await create(COACH15));
+    await close(COACH15, mine);
+    const club = seedRow({ scope: "club", audience_type: "all", audience_team_ids: [], status: "closed", closed_at: inDays(-1) });
+    const draft = seedRow({ status: "draft" });
+    const foreign = seedRow({ club_id: CLUB_B.id, status: "closed", closed_at: inDays(-1) });
+    for (const id of [mine]) {
+      const res = await reopen(COACH13, id);
+      expect([res.status, await code(res)]).toEqual([404, "POLL_NOT_FOUND"]);
+    }
+    for (const id of [club, draft, foreign, "99999999-9999-4999-8999-999999999999", "pas-un-uuid"]) {
+      const res = await reopen(COACH15, id);
+      expect([id, res.status, await code(res)]).toEqual([id, 404, "POLL_NOT_FOUND"]);
+    }
+    expect(row(club).status).toBe("closed");
+    expect(row(draft).status).toBe("draft");
+    expect(row(mine).status).toBe("closed");
+  });
+
+  it("un joueur (sans droit) : 404 ; l'admin public rouvre n'importe quel sondage d'équipe", async () => {
+    const id = await pollIdOf(await create(COACH15));
+    await close(COACH15, id);
+    expect((await reopen(P1, id)).status).toBe(404);
+    expect((await reopen(ADMIN, id)).status).toBe(200);
+  });
+
+  it("sentinelle : deux réouvertures simultanées, une seule réussit", async () => {
+    const id = await pollIdOf(await create(COACH15));
+    await close(COACH15, id);
+    notifyMock.mockClear();
+    const results = await Promise.all([reopen(COACH15, id), reopen(COACH15, id)]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(reopened()).toHaveLength(1);
+  });
+});
+
+describe("réouverture d'un sondage d'équipe par l'admin web", () => {
+  const adminReopen = (id: string, body: unknown = {}) => app.request(`/v1/clubs/${CLUB_A.id}/polls/${id}/reopen`, { method: "POST", headers: { "content-type": "application/json", ...asUser("webadmin") }, body: JSON.stringify(body) });
+
+  it("rouvre un sondage d'équipe : texte du coach, créateur exclu, réponses intactes", async () => {
+    const id = await pollIdOf(await create(COACH15));
+    await call(`/${id}/close`, { tokens: [tokenOf(COACH15)] });
+    notifyMock.mockClear();
+    const res = await adminReopen(id);
+    expect(res.status).toBe(200);
+    expect(await json<PollDto>(res)).toMatchObject({ scope: "team", open: true });
+    const note = notifications().find((n) => n.kind === "POLL_REOPENED")!;
+    expect(note).toMatchObject({ title: "Sondage rouvert", body: "Ton coach a rouvert un sondage, réponds dans l'app." });
+    expect(note.licencieIds).not.toContain(COACH15);
+  });
+
+  it("la limite de 5 sondages ouverts par équipe s'applique aussi à l'admin", async () => {
+    const first = await pollIdOf(await create(COACH15));
+    await call(`/${first}/close`, { tokens: [tokenOf(COACH15)] });
+    for (let n = 0; n < 5; n += 1) expect((await create(COACH15)).status).toBe(200);
+    const res = await adminReopen(first);
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: { code: string } }).error.code).toBe("TOO_MANY_OPEN_TEAM_POLLS");
+  });
+});

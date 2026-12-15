@@ -1,11 +1,11 @@
 import { Hono, type Context } from "hono";
 import type { DbClient } from "../../db/client.js";
-import { CreateTeamPollDtoSchema, TeamPollRecipientsRequestDtoSchema, TeamPollRemindDtoSchema, TeamPollRequestDtoSchema, TeamPollResultsRequestDtoSchema } from "../../contracts/polls.js";
+import { CreateTeamPollDtoSchema, TeamPollRecipientsRequestDtoSchema, TeamPollRemindDtoSchema, TeamPollReopenDtoSchema, TeamPollRequestDtoSchema, TeamPollResultsRequestDtoSchema } from "../../contracts/polls.js";
 import { resolvePublicClub, type PublicClub } from "../public/club-resolver.js";
 import { accountFromRequest, grantedLicencieIds } from "../public/credential.js";
 import { parse } from "../trainings/routes.js";
 import { mergedActor, peopleOf } from "../trainings/public-routes.js";
-import { closeTeamPoll, createTeamPoll, deleteTeamPoll, listTeamPolls, remindTeamPoll, teamPollRecipients, teamPollResults, type TeamPollCaller } from "./team-service.js";
+import { closeTeamPoll, createTeamPoll, deleteTeamPoll, listTeamPolls, remindTeamPoll, reopenTeamPoll, teamPollRecipients, teamPollResults, type TeamPollCaller } from "./team-service.js";
 
 /**
  * `/v1/public/clubs/{clubSlug}/team-polls` — sondages d'équipe pour les coachs.
@@ -67,6 +67,12 @@ publicTeamPollsRouter.post("/:pollId/close", async (c) => {
   const body = await parse(TeamPollRequestDtoSchema, c);
   const { core, caller } = await callerOf(c, body.tokens);
   return c.json(await closeTeamPoll(core, caller, c.req.param("pollId")), 200, NO_STORE);
+});
+
+publicTeamPollsRouter.post("/:pollId/reopen", async (c) => {
+  const body = await parse(TeamPollReopenDtoSchema, c);
+  const { core, caller } = await callerOf(c, body.tokens);
+  return c.json(await reopenTeamPoll(core, caller, c.req.param("pollId"), body.closesAt), 200, NO_STORE);
 });
 
 publicTeamPollsRouter.post("/:pollId/delete", async (c) => {

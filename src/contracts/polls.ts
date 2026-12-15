@@ -105,6 +105,13 @@ export const PollDtoSchema = z
   .openapi("PollDto");
 export type PollDto = z.infer<typeof PollDtoSchema>;
 
+/** Corps de `POST …/polls/:pollId/reopen` : `closesAt` facultatif (gardé s'il est encore dans le futur, sinon obligatoire). */
+export const PollReopenDtoSchema = z
+  .object({ closesAt: z.string().datetime({ offset: true, message: "closesAt doit être une date ISO 8601." }).optional().openapi({ description: "Nouvelle fin (ISO 8601, dans le futur). Absent : la date actuelle est gardée si elle est dans le futur, sinon 400 POLL_CLOSES_AT_REQUIRED." }) })
+  .strict()
+  .openapi("PollReopenDto");
+export type PollReopenDto = z.infer<typeof PollReopenDtoSchema>;
+
 export const PollListDtoSchema = z.object({ polls: z.array(PollDtoSchema) }).openapi("PollListDto");
 
 export const PollAudiencePreviewDtoSchema = z.object({ targeted: z.number().int(), reachable: z.number().int(), unreachable: z.number().int() }).openapi("PollAudiencePreviewDto");
@@ -276,6 +283,9 @@ export const CreateTeamPollDtoSchema = CreatePollDtoSchema.omit({ audience: true
   .strict()
   .openapi("CreateTeamPollDto");
 export type CreateTeamPollDto = z.infer<typeof CreateTeamPollDtoSchema>;
+
+/** Corps de `POST …/team-polls/:pollId/reopen` : les liens et la nouvelle fin (facultative). */
+export const TeamPollReopenDtoSchema = PollReopenDtoSchema.extend({ tokens: TeamPollTokensSchema }).strict().openapi("TeamPollReopenDto");
 
 /** Corps de `POST …/team-polls/list` et `…/:pollId/close` : seulement les liens. */
 export const TeamPollRequestDtoSchema = z.object({ tokens: TeamPollTokensSchema }).strict().openapi("TeamPollRequestDto");

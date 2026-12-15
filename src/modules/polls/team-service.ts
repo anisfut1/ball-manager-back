@@ -2,7 +2,7 @@ import { badRequest, conflict, forbidden } from "../../api-error.js";
 import type { CreateTeamPollDto, PollDto, PollRecipientListDto, PollRemindDto, PollRemindResultDto, PollResultsDto, TeamPollListDto } from "../../contracts/polls.js";
 import { canManageTeam, type TrainingActor } from "../trainings/service.js";
 import { pollNotFound } from "./public-service.js";
-import { UUID_PATTERN, checkedClosesAt, checkedOptions, closePoll, deletePoll, fetchAll, freezeAndNotify, getPoll, insertOptions, isOpen, loadPeople, loadTeams, pollRecipients, pollResults, reachableSet, remindPollAs, TEAM_POLL_REMINDER_BODY, type Person, type PollCore, type PollRow, type RecipientFilter } from "./service.js";
+import { UUID_PATTERN, checkedClosesAt, checkedOptions, closePoll, deletePoll, fetchAll, freezeAndNotify, getPoll, insertOptions, isOpen, loadPeople, loadTeams, openTeamPollCount, pollRecipients, pollResults, reachableSet, remindPollAs, reopenPoll, TEAM_POLL_MAX_OPEN, TEAM_POLL_REMINDER_BODY, type Person, type PollCore, type PollRow, type RecipientFilter } from "./service.js";
 
 /**
  * Sondages d'équipe, côté coach (espace public, sans compte obligatoire).
@@ -25,8 +25,7 @@ export interface TeamPollCaller {
   accountUserId: string | null;
 }
 
-/** Au plus ce nombre de sondages d'équipe ouverts par équipe. */
-export const TEAM_POLL_MAX_OPEN = 5;
+export { TEAM_POLL_MAX_OPEN };
 
 /** Texte de la notification : jamais la question (écran verrouillé). */
 export const TEAM_POLL_NEW_TITLE = "Sondage de l'équipe";
@@ -59,15 +58,6 @@ export function teamPollAudience(people: readonly Person[], teamIds: readonly st
 /** Équipes gérées par l'appelant parmi `teamIds` : toutes ou rien (un seul oubli suffit à refuser). */
 export function managesAll(actor: TrainingActor, teamIds: readonly string[]): boolean {
   return teamIds.length > 0 && teamIds.every((id) => canManageTeam(actor, id));
-}
-
-/** Sondages d'équipe envoyés et encore ouverts qui visent `teamId` (le filtre est fait ici : aucun opérateur de tableau côté base). */
-async function openTeamPollCount(ctx: PollCore, teamId: string, now: Date): Promise<number> {
-  const rows = await fetchAll<Pick<PollRow, "id" | "status" | "closes_at" | "audience_team_ids">>(
-    (from, to) => ctx.db.from("club_polls").select("id, status, closes_at, audience_team_ids").eq("club_id", ctx.clubId).eq("scope", "team").eq("status", "sent").order("id").range(from, to),
-    "Sondages d'équipe",
-  );
-  return rows.filter((r) => isOpen(r, now) && r.audience_team_ids.includes(teamId)).length;
 }
 
 /** Crée ET envoie un sondage d'équipe. Rien n'est écrit avant que droits, limites et audience soient vérifiés. */
@@ -212,6 +202,13 @@ export async function closeTeamPoll(ctx: PollCore, caller: TeamPollCaller, pollI
   const row = await managedTeamPoll(ctx, caller, pollId);
   const closed = await closePoll(ctx, row.id, now);
   return withTeams(closed, await loadTeams(ctx.db, ctx.clubId));
+}
+
+/** Rouvre un sondage d'équipe géré (clos ou échu) ; 404 `POLL_NOT_FOUND` sinon, y compris pour un sondage du club. */
+export async function reopenTeamPoll(ctx: PollCore, caller: TeamPollCaller, pollId: string, closesAt: string | undefined, now: Date = new Date()): Promise<PollDto> {
+  const row = await managedTeamPoll(ctx, caller, pollId);
+  const reopened = await reopenPoll(ctx, row, closesAt, now);
+  return withTeams(reopened, await loadTeams(ctx.db, ctx.clubId));
 }
 
 /** Supprime définitivement un sondage d'équipe géré (mêmes effets que côté admin) ; 404 sinon. */

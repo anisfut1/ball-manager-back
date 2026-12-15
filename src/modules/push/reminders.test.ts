@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildFakeClubSupabase, makeFakeClubSupabaseState, type FakeClubSupabaseState, type FakeLicencieRow, type FakeMatchRow } from "../../test-support/fake-club-supabase.js";
 import type { PushSender } from "./apns.js";
 import { notifyConvocationDeclined, notifyCoachTask, notifyLaundryAssigned, notifyTableAssigned, notifyTableRemoved } from "./hooks.js";
+import { reopenPoll, type PollRow } from "../polls/service.js";
 import { isQuietHour, runReminders, whenLabel } from "./reminders.js";
 import { setPushSenderFactoryForTests } from "./service.js";
 
@@ -230,6 +231,38 @@ describe("rappels automatiques : historique et limites partagés avec les relanc
       await runReminders(db(), { now: new Date(NOW.getTime() + 13 * H) });
       expect(byKey("poll-auto:")).toHaveLength(1);
       expect(rows()).toHaveLength(1);
+    });
+
+    const reopenNow = () => reopenPoll({ db: db(), clubId: CLUB.id }, state.clubPolls[0] as unknown as PollRow, undefined, new Date());
+
+    it("réouverture : la relance automatique déjà envoyée avant la clôture ne repart pas (même clé poll-auto:<id>)", async () => {
+      seedPoll();
+      await runReminders(db());
+      expect(byKey("poll-auto:")).toHaveLength(1);
+      expect(rows()).toHaveLength(1);
+      // Clos à la main, puis rouvert avec la même date de fin (encore dans la fenêtre des 48 h).
+      state.clubPolls[0]!.status = "closed";
+      state.clubPolls[0]!.closed_at = NOW.toISOString();
+      await reopenNow();
+      expect(state.clubPolls[0]).toMatchObject({ status: "sent", closed_at: null });
+      expect(byKey("poll:")).toHaveLength(1); // la notification de réouverture, pas une relance
+      expect(byKey("poll:")[0]).toMatchObject({ kind: "POLL_REOPENED", licencie_ids: [HUGO] });
+      for (const hours of [1, 13, 30]) {
+        await runReminders(db(), { now: new Date(NOW.getTime() + hours * H) });
+      }
+      expect(byKey("poll-auto:")).toHaveLength(1);
+      expect(rows()).toHaveLength(1);
+    });
+
+    it("réouverture : une relance automatique jamais envoyée reste possible dans les 48 h avant la nouvelle fin", async () => {
+      seedPoll({}, 60);
+      await runReminders(db());
+      expect(byKey("poll-auto:")).toHaveLength(0);
+      state.clubPolls[0]!.status = "closed";
+      await reopenNow();
+      await runReminders(db(), { now: new Date(NOW.getTime() + 20 * H) });
+      expect(byKey("poll-auto:")).toHaveLength(1);
+      expect(byKey("poll-auto:")[0]!.licencie_ids).toEqual([HUGO]);
     });
 
     it.each(["club", "team"])("rappel automatique (%s) : le lien mène à l'espace licencié", async (scope) => {

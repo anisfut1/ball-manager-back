@@ -157,6 +157,7 @@ const OTHER_ROUTES = [
   "POST /team-polls/:pollId/results",
   "POST /team-polls/:pollId/recipients",
   "POST /team-polls/:pollId/close",
+  "POST /team-polls/:pollId/reopen",
   "POST /team-polls/:pollId/delete",
   "POST /team-polls/:pollId/remind",
   "GET /account",

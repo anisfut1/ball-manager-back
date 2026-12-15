@@ -642,3 +642,23 @@ describe("titre du sondage côté licencié", () => {
     }
   });
 });
+
+describe("réouverture : on peut de nouveau répondre", () => {
+  it("clos : POLL_CLOSED ; rouvert par l'admin : la réponse est enregistrée", async () => {
+    state.memberships.push({ id: "55555555-5555-4555-8555-000000000001", club_id: CLUB_A.id, user_id: "admin", status: "active" });
+    state.roles.push({ membership_id: "55555555-5555-4555-8555-000000000001", role: "club_admin", scope_team_id: null });
+    const admin = (path: string, body?: unknown) =>
+      app.request(`/v1/clubs/${CLUB_A.id}/polls${path}`, { method: "POST", headers: { "content-type": "application/json", ...asUser("admin") }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const { id, optionIds } = seedPoll({ status: "closed", recipients: [K1] });
+
+    const refused = await respond(id, { tokens: as(K1), licencieId: K1, optionIds: [optionIds[0]!] }, asUser("parent"));
+    expect(refused.status).toBe(409);
+
+    expect((await admin(`/${id}/reopen`)).status).toBe(200);
+    const ok = await respond(id, { tokens: as(K1), licencieId: K1, optionIds: [optionIds[0]!] }, asUser("parent"));
+    expect(ok.status).toBe(200);
+    const detail = await json<PollPublicDetailDto>(ok);
+    expect(detail.open).toBe(true);
+    expect(detail.people[0]?.currentResponse?.optionIds).toEqual([optionIds[0]]);
+  });
+});

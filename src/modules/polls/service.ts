@@ -441,7 +441,11 @@ export async function deletePoll(ctx: PollCore, pollId: string): Promise<void> {
   const row = await loadPoll(ctx, pollId);
   const { data: reminders, error: reminderError } = await ctx.db.from("response_reminders").select("id").eq("club_id", ctx.clubId).eq("subject_type", "club_poll").eq("subject_id", row.id);
   if (reminderError) throw new Error(`Relances illisibles : ${reminderError.message}`);
-  const keys = [`poll:${row.id}:new`, `poll-auto:${row.id}`, ...((reminders ?? []) as { id: string }[]).map((r) => reminderDedupeKey(r.id))];
+  // Réouvertures : une clé par réouverture (`poll:<id>:reopen:<epoch>`), retrouvée par son préfixe.
+  const { data: reopened, error: reopenedError } = await ctx.db.from("notification_outbox").select("dedupe_key").eq("club_id", ctx.clubId).eq("kind", "POLL_REOPENED").eq("status", "pending");
+  if (reopenedError) throw new Error(`Notifications illisibles : ${reopenedError.message}`);
+  const reopenKeys = ((reopened ?? []) as { dedupe_key: string }[]).map((r) => r.dedupe_key).filter((key) => key.startsWith(`poll:${row.id}:reopen:`));
+  const keys = [`poll:${row.id}:new`, `poll-auto:${row.id}`, ...reopenKeys, ...((reminders ?? []) as { id: string }[]).map((r) => reminderDedupeKey(r.id))];
   // « expired » est un statut déjà prévu par la file : le cron ne reprend que « pending ».
   const { error: outboxError } = await ctx.db.from("notification_outbox").update({ status: "expired" }).eq("club_id", ctx.clubId).eq("status", "pending").in("dedupe_key", keys);
   if (outboxError) throw new Error(`Annulation des notifications échouée : ${outboxError.message}`);
@@ -539,6 +543,89 @@ export async function closePoll(ctx: PollCore, pollId: string, now: Date = new D
   if (error) throw new Error(`Clôture du sondage échouée : ${error.message}`);
   if (!data || data.length === 0) throw conflict("Ce sondage est déjà clos.", "POLL_ALREADY_CLOSED");
   return getPoll(ctx, row.id, now);
+}
+
+/** Au plus ce nombre de sondages d'équipe ouverts par équipe. */
+export const TEAM_POLL_MAX_OPEN = 5;
+
+/** Sondages d'équipe envoyés et encore ouverts qui visent `teamId` (le filtre est fait ici : aucun opérateur de tableau côté base). */
+export async function openTeamPollCount(ctx: PollCore, teamId: string, now: Date): Promise<number> {
+  const rows = await fetchAll<Pick<PollRow, "id" | "status" | "closes_at" | "audience_team_ids">>(
+    (from, to) => ctx.db.from("club_polls").select("id, status, closes_at, audience_team_ids").eq("club_id", ctx.clubId).eq("scope", "team").eq("status", "sent").order("id").range(from, to),
+    "Sondages d'équipe",
+  );
+  return rows.filter((r) => isOpen(r, now) && r.audience_team_ids.includes(teamId)).length;
+}
+
+/**
+ * Texte de la notification de réouverture : ni la question ni le titre (écran verrouillé).
+ * Ce n'est PAS une relance : rien dans `response_reminders`, le quota de relances ne bouge pas.
+ */
+export const POLL_REOPENED_TITLE = "Sondage rouvert";
+export const POLL_REOPENED_BODY = "Le club a rouvert un sondage, réponds dans l'app.";
+export const TEAM_POLL_REOPENED_BODY = "Ton coach a rouvert un sondage, réponds dans l'app.";
+
+/**
+ * Rouvre aux réponses un sondage clos (à la main) ou échu (`sent` dont la date de fin est passée) ;
+ * partagé par la route admin et la route coach (le coach vérifie ses droits avant, `row` vient de
+ * `managedTeamPoll`).
+ *
+ * - Brouillon : 409 `POLL_NOT_SENT` ; déjà ouvert : 409 `POLL_ALREADY_OPEN`.
+ * - `closesAt` fourni : même validation qu'à la création (`checkedClosesAt`). Absent : la date actuelle
+ *   est gardée si elle est encore dans le futur, sinon 400 `POLL_CLOSES_AT_REQUIRED`.
+ * - Sondage d'équipe : la limite de `TEAM_POLL_MAX_OPEN` sondages ouverts par équipe s'applique.
+ * - Ne touche ni les destinataires, ni les réponses, ni les compteurs figés, ni l'historique des relances.
+ * - La mise à jour est conditionnelle à l'état lu (statut ET date de fin) : de deux réouvertures
+ *   simultanées, une seule réussit, l'autre reçoit 409 `POLL_ALREADY_OPEN`.
+ * - Notifie (`POLL_REOPENED`) les joignables sans réponse, sauf, pour un sondage d'équipe, la fiche qui le signe.
+ *   La clé de déduplication porte l'instant de la réouverture : une deuxième réouverture notifie de nouveau.
+ * - La relance automatique 48 h avant la fin (`poll-auto:<id>`) garde sa clé : si elle est déjà partie avant
+ *   la clôture, elle ne repart pas après la réouverture (`runReminders` ignore une clé déjà vue).
+ */
+export async function reopenPoll(ctx: PollCore, row: PollRow, closesAt: string | undefined, now: Date): Promise<PollDto> {
+  if (row.status === "draft") throw conflict("Ce sondage n'est pas encore envoyé.", "POLL_NOT_SENT");
+  if (isOpen(row, now)) throw conflict("Ce sondage est déjà ouvert.", "POLL_ALREADY_OPEN");
+
+  let newClosesAt: string;
+  if (closesAt !== undefined) newClosesAt = checkedClosesAt(closesAt, now);
+  else if (Date.parse(row.closes_at) > now.getTime()) newClosesAt = row.closes_at;
+  else throw badRequest("La date de fin est passée : choisis une nouvelle date pour rouvrir le sondage.", "POLL_CLOSES_AT_REQUIRED");
+
+  if (row.scope === "team") {
+    for (const teamId of row.audience_team_ids) {
+      if ((await openTeamPollCount(ctx, teamId, now)) >= TEAM_POLL_MAX_OPEN) throw conflict(`Cette équipe a déjà ${TEAM_POLL_MAX_OPEN} sondages ouverts : clos-en un avant d'en rouvrir un autre.`, "TOO_MANY_OPEN_TEAM_POLLS");
+    }
+  }
+
+  const { data, error } = await ctx.db
+    .from("club_polls")
+    .update({ status: "sent", closed_at: null, closes_at: newClosesAt, updated_at: now.toISOString() })
+    .eq("id", row.id)
+    .eq("club_id", ctx.clubId)
+    .eq("status", row.status)
+    .eq("closes_at", row.closes_at)
+    .select("id");
+  if (error) throw new Error(`Réouverture du sondage échouée : ${error.message}`);
+  if (!data || data.length === 0) throw conflict("Ce sondage est déjà ouvert.", "POLL_ALREADY_OPEN");
+
+  await notifyReopened(ctx, row, now);
+  return getPoll(ctx, row.id, now);
+}
+
+/** Prévient les joignables sans réponse (`notify` n'échoue jamais : il journalise lui-même une mise en file ratée). */
+async function notifyReopened(ctx: PollCore, row: PollRow, now: Date): Promise<void> {
+  const silent = row.scope === "team" ? row.created_by_licencie_id : null;
+  const targets = (await loadEntries(ctx, row.id)).filter((e) => e.recipient.reachable && !e.response && (silent === null || e.recipient.licencie_id !== silent)).map((e) => e.recipient.licencie_id);
+  if (targets.length === 0) return;
+  await notify(ctx.db, {
+    clubId: ctx.clubId,
+    kind: "POLL_REOPENED",
+    dedupeKey: `poll:${row.id}:reopen:${now.getTime()}`,
+    licencieIds: targets,
+    title: POLL_REOPENED_TITLE,
+    body: row.scope === "team" ? TEAM_POLL_REOPENED_BODY : POLL_REOPENED_BODY,
+    path: (slug) => paths.poll(slug, row.id),
+  });
 }
 
 // ─── Résultats et destinataires ──────────────────────────────────────────────
