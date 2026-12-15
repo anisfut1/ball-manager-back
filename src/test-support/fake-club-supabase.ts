@@ -1325,7 +1325,7 @@ export function buildFakeClubSupabase(state: FakeClubSupabaseState): any {
           return mutableTable(() => state.coachTaskCompletions, (rows) => (state.coachTaskCompletions = rows), { unique: (row, rows) => rows.some((r) => r.task_id === row.task_id && r.licencie_id === row.licencie_id && r.week_start === row.week_start) });
         case "club_polls":
           return mutableTable(() => state.clubPolls, (rows) => (state.clubPolls = rows), {
-            defaults: () => ({ scope: "club", details: null, status: "draft", results_visibility: "staff", auto_remind: true, audience_categories: [], audience_no_category: false, audience_team_ids: [], created_by: null, created_by_licencie_id: null, targeted_count: null, reachable_count: null, sent_at: null, closed_at: null, updated_at: fakeNow() }),
+            defaults: () => ({ scope: "club", title: null, details: null, status: "draft", results_visibility: "staff", auto_remind: true, audience_categories: [], audience_no_category: false, audience_team_ids: [], created_by: null, created_by_licencie_id: null, targeted_count: null, reachable_count: null, sent_at: null, closed_at: null, updated_at: fakeNow() }),
             // ON DELETE CASCADE : options, destinataires et réponses suivent le sondage.
             onDelete: (removed) => {
               const ids = new Set(removed.map((r) => r.id));
